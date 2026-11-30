@@ -1167,95 +1167,201 @@ async function formHumedad(b){
 function userSelectOr(def){ const i=el('input',{class:'field',value:def||''}); return i; }
 
 /* ========================= INFORMES ========================= */
+let INF_SUB='resumen', INF_DESDE='', INF_HASTA='', INF_PROD='';
+const tdSI='padding:7px;border:1px solid #ddd;font-size:13px';
+const thSI=tdSI+';text-align:left;background:#eef3ee';
+function tablaInf(titulo, cabeceras, filas, aligns){
+  const wrap=el('div',{style:'margin-top:20px'});
+  if(titulo) wrap.appendChild(el('h3',{style:'margin:0 0 8px'},titulo));
+  const t=el('table',{style:'width:100%;border-collapse:collapse'});
+  t.innerHTML='<thead><tr>'+cabeceras.map(h=>'<th style="'+thSI+'">'+h+'</th>').join('')+'</tr></thead>';
+  const tb=el('tbody',{});
+  filas.forEach(f=>{ const tr=el('tr',{}); f.forEach((c,i)=>{ const a=(aligns&&aligns[i])||(i>0?'right':'left');
+    if(c&&c.nodeType){ const td=el('td',{style:tdSI+';text-align:'+a}); td.appendChild(c); tr.appendChild(td); }
+    else tr.appendChild(el('td',{style:tdSI+';text-align:'+a},String(c))); }); tb.appendChild(tr); });
+  if(!filas.length) tb.appendChild(el('tr',{},el('td',{style:tdSI,colspan:String(cabeceras.length)},'Sin datos en el período/filtro.')));
+  t.appendChild(tb); wrap.appendChild(t); return wrap;
+}
+function imprimirFicha(titulo, bodyHtml){
+  const w=window.open('','_blank','width=820,height=1000');
+  if(!w){ toast('Permite ventanas emergentes para imprimir'); return; }
+  w.document.write('<!doctype html><html><head><meta charset="utf-8"><title>'+esc(titulo)+'</title><style>'
+    +'body{font-family:Arial,Helvetica,sans-serif;color:#1f2d1f;margin:28px;font-size:13px}'
+    +'h1{font-size:18px;margin:0 0 2px;color:#2e5d34} h2{font-size:14px;border-bottom:2px solid #4a7c59;padding-bottom:3px;margin:18px 0 8px;color:#2e5d34}'
+    +'table{width:100%;border-collapse:collapse;margin:6px 0} td,th{border:1px solid #bbb;padding:5px;text-align:left;font-size:12px} th{background:#eef3ee}'
+    +'.hd{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #2e5d34;padding-bottom:8px} .muted{color:#667}'
+    +'.firma{margin-top:40px;display:flex;justify-content:space-between} .firma div{width:45%;border-top:1px solid #333;padding-top:4px;text-align:center;font-size:11px}'
+    +'@media print{body{margin:12mm}}</style></head><body>'+bodyHtml
+    +'<div class="firma"><div>Operario / Producción</div><div>V°B° Dirección Técnica</div></div>'
+    +'</body></html>');
+  w.document.close(); w.focus(); setTimeout(()=>{ try{w.print();}catch(e){} },350);
+}
 async function viewInformes(){
   const v=$('#view'); v.innerHTML='';
   const p=el('div',{class:'panel'});
   p.appendChild(el('h2',{},'Informes de producción'));
-  p.appendChild(el('p',{class:'hint'},'Resumen en vivo de toda la producción: kg, batches, rendimientos, humedades y stock de materia prima. Se calcula solo con los datos del sistema.'));
+  const subs=[['resumen','Resumen'],['producto','Por producto'],['operario','Por operario'],['stockpt','Stock terminado'],['fichas','Fichas de lote']];
+  const nav=el('div',{class:'rowbtns',style:'margin:8px 0 4px;flex-wrap:wrap'});
+  subs.forEach(([id,lab])=>nav.appendChild(el('button',{class:'btn '+(INF_SUB===id?'':'sec')+' sm',onclick:()=>{INF_SUB=id;viewInformes();}},lab)));
+  p.appendChild(nav);
   const loading=el('p',{class:'hint'},'Cargando datos…'); p.appendChild(loading); v.appendChild(p);
-  const [batches,pts,lotes,prods,mps]=await Promise.all([
+  const [batches,pts,lotes,prods,mps,bandejas]=await Promise.all([
     dbList('batches',{limite:5000}).then(r=>r.data||[]),
     dbList('lotes_pt',{limite:5000}).then(r=>r.data||[]),
     dbList('lotes_mp',{limite:5000}).then(r=>r.data||[]),
     dbList('productos',{limite:1000}).then(r=>r.data||[]),
-    dbList('materias_primas',{limite:1000}).then(r=>r.data||[])
+    dbList('materias_primas',{limite:1000}).then(r=>r.data||[]),
+    dbList('bandejas',{limite:20000}).then(r=>r.data||[])
   ]);
   loading.remove();
   const prodById={}; prods.forEach(x=>prodById[x.id]=x);
   const mpById={}; mps.forEach(x=>mpById[x.id]=x);
-  const cerrados=batches.filter(b=>b.estado!=='en_proceso');
-  const enProc=batches.filter(b=>b.estado==='en_proceso');
-  const kgMP=cerrados.reduce((s,b)=>s+(Number(b.consumo_mp)||0),0);
-  const kgPT=cerrados.reduce((s,b)=>s+(Number(b.peso_seco)||0),0);
-  const bolsas=pts.reduce((s,x)=>s+(Number(x.bolsas)||0),0);
-  const cajas=pts.reduce((s,x)=>s+(Number(x.cajas)||0),0);
-  const rends=cerrados.map(b=>Number(b.rendimiento)).filter(x=>x>0);
-  const rendProm=rends.length?rends.reduce((a,b)=>a+b,0)/rends.length:0;
-  const hums=cerrados.map(b=>Number(b.humedad)).filter(x=>!isNaN(x)&&x>0);
-  const humProm=hums.length?hums.reduce((a,b)=>a+b,0)/hums.length:0;
-  // ---- Tiles KPI ----
+  const batchById={}; batches.forEach(x=>batchById[x.id]=x);
+  const prodLabel=id=>{ const pr=prodById[id]||{}; return (pr.codigo||'—')+' · '+(pr.nombre||'')+(pr.especie?(' ('+pr.especie+')'):''); };
+  // ---- Barra de filtros ----
+  const fb=el('div',{style:'display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;margin:12px 0;padding:12px;background:#f6faf6;border:1px solid #dde7dd;border-radius:10px'});
+  const iD=el('input',{class:'field',type:'date',style:'max-width:150px'}); iD.value=INF_DESDE;
+  const iH=el('input',{class:'field',type:'date',style:'max-width:150px'}); iH.value=INF_HASTA;
+  const iP=el('select',{class:'field',style:'max-width:230px'});
+  iP.innerHTML='<option value="">Todos los productos</option>'+prods.map(pr=>`<option value="${pr.id}"${INF_PROD===pr.id?' selected':''}>${esc(pr.codigo)} · ${esc(pr.nombre)} (${pr.especie})</option>`).join('');
+  const bAp=el('button',{class:'btn sm',onclick:()=>{INF_DESDE=iD.value;INF_HASTA=iH.value;INF_PROD=iP.value;viewInformes();}},'Aplicar');
+  const bLi=el('button',{class:'btn sec sm',onclick:()=>{INF_DESDE='';INF_HASTA='';INF_PROD='';viewInformes();}},'Limpiar');
+  fb.appendChild(lab('Desde',iD)); fb.appendChild(lab('Hasta',iH)); fb.appendChild(lab('Producto',iP)); fb.appendChild(bAp); fb.appendChild(bLi);
+  const filtActivo = INF_DESDE||INF_HASTA||INF_PROD;
+  if(INF_SUB!=='fichas') p.appendChild(fb);
+  // ---- aplicar filtros ----
+  function inRango(f){ if(INF_DESDE && String(f||'')<INF_DESDE) return false; if(INF_HASTA && String(f||'')>INF_HASTA) return false; return true; }
+  const bF = batches.filter(b=> (!INF_PROD||b.producto_id===INF_PROD) && inRango(b.fecha));
+  const bFids = new Set(bF.map(b=>b.id));
+  const cerrados=bF.filter(b=>b.estado!=='en_proceso');
+  const enProc=bF.filter(b=>b.estado==='en_proceso');
+  const ptF = pts.filter(pt=> (!INF_PROD||pt.producto_id===INF_PROD) && inRango((batchById[pt.batch_id]||{}).fecha));
+  const bdF = bandejas.filter(bd=> bFids.has(bd.batch_id));
   function tile(label,val,sub,color){ return el('div',{style:'flex:1;min-width:150px;background:#f6faf6;border:1px solid #dde7dd;border-radius:12px;padding:14px'},
-    el('div',{style:'font-size:12px;color:#5a6b5a'},label),
-    el('div',{style:'font-size:23px;font-weight:700;color:'+(color||'#1f3d1f')},val),
-    el('div',{style:'font-size:11px;color:#88997f;margin-top:2px'},sub||'')); }
-  const tiles=el('div',{style:'display:flex;flex-wrap:wrap;gap:12px;margin:14px 0'});
-  tiles.appendChild(tile('Batches', String(batches.length), cerrados.length+' terminados · '+enProc.length+' en proceso'));
-  tiles.appendChild(tile('MP procesada', fmtKg(kgMP)+' kg', 'total que entró a liofilizar'));
-  tiles.appendChild(tile('Producto seco', fmtKg(kgPT)+' kg', 'producto terminado'));
-  tiles.appendChild(tile('Bolsas', bolsas.toLocaleString('es-CL'), cajas.toLocaleString('es-CL')+' cajas'));
-  tiles.appendChild(tile('Rendimiento prom.', rendProm.toFixed(1)+'%', rends.length+' batches'));
-  tiles.appendChild(tile('Humedad prom.', hums.length?humProm.toFixed(1)+'%':'s/d', hums.length?(hums.length+' medidas'):'pendiente de medir', hums.length?'#1f3d1f':'#b26a00'));
-  p.appendChild(tiles);
-  const tdS='padding:7px;border:1px solid #ddd;font-size:13px';
-  const thS=tdS+';text-align:left;background:#eef3ee';
-  function tabla(titulo, cabeceras, filas){
-    const wrap=el('div',{style:'margin-top:22px'});
-    wrap.appendChild(el('h3',{style:'margin:0 0 8px'},titulo));
-    const t=el('table',{style:'width:100%;border-collapse:collapse'});
-    t.innerHTML='<thead><tr>'+cabeceras.map(h=>'<th style="'+thS+'">'+h+'</th>').join('')+'</tr></thead>';
-    const tb=el('tbody',{});
-    filas.forEach(f=>{ const tr=el('tr',{}); f.forEach((c,i)=>tr.appendChild(el('td',{style:tdS+(i>0?';text-align:right':'')},String(c)))); tb.appendChild(tr); });
-    if(!filas.length) tb.appendChild(el('tr',{},el('td',{style:tdS,colspan:String(cabeceras.length)},'Sin datos aún.')));
-    t.appendChild(tb); wrap.appendChild(t); return wrap;
+    el('div',{style:'font-size:12px;color:#5a6b5a'},label), el('div',{style:'font-size:23px;font-weight:700;color:'+(color||'#1f3d1f')},val), el('div',{style:'font-size:11px;color:#88997f;margin-top:2px'},sub||'')); }
+
+  if(INF_SUB==='resumen'){
+    const kgMP=cerrados.reduce((s,b)=>s+(Number(b.consumo_mp)||0),0);
+    const kgPT=cerrados.reduce((s,b)=>s+(Number(b.peso_seco)||0),0);
+    const bolsas=ptF.reduce((s,x)=>s+(Number(x.bolsas)||0),0), cajas=ptF.reduce((s,x)=>s+(Number(x.cajas)||0),0);
+    const rends=cerrados.map(b=>Number(b.rendimiento)).filter(x=>x>0); const rendProm=rends.length?rends.reduce((a,b)=>a+b,0)/rends.length:0;
+    const humsv=cerrados.map(b=>Number(b.humedad)).filter(x=>!isNaN(x)&&x>0); const humProm=humsv.length?humsv.reduce((a,b)=>a+b,0)/humsv.length:0;
+    const tiles=el('div',{style:'display:flex;flex-wrap:wrap;gap:12px;margin:4px 0 8px'});
+    tiles.appendChild(tile('Batches', String(bF.length), cerrados.length+' terminados · '+enProc.length+' en proceso'));
+    tiles.appendChild(tile('MP procesada', fmtKg(kgMP)+' kg', 'entró a liofilizar'));
+    tiles.appendChild(tile('Producto seco', fmtKg(kgPT)+' kg', 'producto terminado'));
+    tiles.appendChild(tile('Bolsas', bolsas.toLocaleString('es-CL'), cajas.toLocaleString('es-CL')+' cajas'));
+    tiles.appendChild(tile('Rendimiento prom.', rendProm.toFixed(1)+'%', rends.length+' batches'));
+    tiles.appendChild(tile('Humedad prom.', humsv.length?humProm.toFixed(1)+'%':'s/d', humsv.length?(humsv.length+' medidas'):'pendiente de medir', humsv.length?'#1f3d1f':'#b26a00'));
+    p.appendChild(tiles);
+    // stock MP
+    const porMP={}; lotes.forEach(l=>{ const k=l.materia_prima_id; (porMP[k]=porMP[k]||{rest:0,recib:0,lotes:0}); porMP[k].rest+=Number(l.cantidad_restante)||0; porMP[k].recib+=Number(l.cantidad_kg)||0; porMP[k].lotes++; });
+    const filasMP=Object.keys(porMP).map(k=>{ const d=porMP[k]; const m=mpById[k]||{}; return [ m.nombre||'—', d.lotes, fmtKg(d.recib)+' kg', fmtKg(d.rest)+' kg' ]; });
+    p.appendChild(tablaInf('Stock de materia prima (restante)', ['Materia prima','Lotes','Recibido','Disponible'], filasMP));
   }
-  // ---- Producción por producto ----
-  const porProd={};
-  cerrados.forEach(b=>{ const k=b.producto_id; (porProd[k]=porProd[k]||{n:0,ent:0,seco:0,bolsas:0,cajas:0,rends:[]});
-    porProd[k].n++; porProd[k].ent+=Number(b.consumo_mp)||0; porProd[k].seco+=Number(b.peso_seco)||0; if(b.rendimiento)porProd[k].rends.push(Number(b.rendimiento)); });
-  pts.forEach(pt=>{ const k=pt.producto_id; if(porProd[k]){ porProd[k].bolsas+=Number(pt.bolsas)||0; porProd[k].cajas+=Number(pt.cajas)||0; } });
-  const filasProd=Object.keys(porProd).map(k=>{ const d=porProd[k]; const pr=prodById[k]||{}; const rp=d.rends.length?(d.rends.reduce((a,b)=>a+b,0)/d.rends.length):0;
-    return [ (pr.codigo||'—')+' · '+(pr.nombre||'')+' ('+(pr.especie||'')+')', d.n, fmtKg(d.ent)+' kg', fmtKg(d.seco)+' kg', rp.toFixed(1)+'%', d.bolsas.toLocaleString('es-CL'), d.cajas ]; })
-    .sort((a,b)=>b[1]-a[1]);
-  p.appendChild(tabla('Producción por producto', ['Producto','Batches','MP entrada','Seco','Rend.','Bolsas','Cajas'], filasProd));
-  // ---- Mini gráfico: kg seco por producto ----
-  if(filasProd.length){
-    const maxSeco=Math.max(...Object.values(porProd).map(d=>d.seco));
-    const gwrap=el('div',{style:'margin-top:18px'}); gwrap.appendChild(el('h3',{style:'margin:0 0 8px'},'Kg secos por producto'));
-    Object.keys(porProd).sort((a,b)=>porProd[b].seco-porProd[a].seco).forEach(k=>{ const d=porProd[k]; const pr=prodById[k]||{};
-      const row=el('div',{style:'display:flex;align-items:center;gap:8px;margin:4px 0'});
-      row.appendChild(el('div',{style:'width:150px;font-size:12px;color:#444;overflow:hidden;text-overflow:ellipsis;white-space:nowrap'},(pr.codigo||'')+' '+(pr.nombre||'')));
-      const barwrap=el('div',{style:'flex:1;background:#eef3ee;border-radius:6px;height:18px;overflow:hidden'});
-      barwrap.appendChild(el('div',{style:'height:100%;width:'+(maxSeco?Math.round(d.seco/maxSeco*100):0)+'%;background:#4a7c59;border-radius:6px'}));
-      row.appendChild(barwrap);
-      row.appendChild(el('div',{style:'width:70px;text-align:right;font-size:12px;font-weight:600'},fmtKg(d.seco)+' kg'));
-      gwrap.appendChild(row); });
-    p.appendChild(gwrap);
+
+  if(INF_SUB==='producto'){
+    const porProd={};
+    cerrados.forEach(b=>{ const k=b.producto_id; (porProd[k]=porProd[k]||{n:0,ent:0,seco:0,bolsas:0,cajas:0,rends:[]});
+      porProd[k].n++; porProd[k].ent+=Number(b.consumo_mp)||0; porProd[k].seco+=Number(b.peso_seco)||0; if(b.rendimiento)porProd[k].rends.push(Number(b.rendimiento)); });
+    ptF.forEach(pt=>{ const k=pt.producto_id; if(porProd[k]){ porProd[k].bolsas+=Number(pt.bolsas)||0; porProd[k].cajas+=Number(pt.cajas)||0; } });
+    const keys=Object.keys(porProd).sort((a,b)=>porProd[b].seco-porProd[a].seco);
+    const filas=keys.map(k=>{ const d=porProd[k]; const rp=d.rends.length?(d.rends.reduce((a,b)=>a+b,0)/d.rends.length):0;
+      return [ prodLabel(k), d.n, fmtKg(d.ent)+' kg', fmtKg(d.seco)+' kg', rp.toFixed(1)+'%', d.bolsas.toLocaleString('es-CL'), d.cajas ]; });
+    p.appendChild(tablaInf('Producción por producto', ['Producto','Batches','MP entrada','Seco','Rend.','Bolsas','Cajas'], filas));
+    if(keys.length){ const maxSeco=Math.max(...keys.map(k=>porProd[k].seco))||1;
+      const g=el('div',{style:'margin-top:18px'}); g.appendChild(el('h3',{style:'margin:0 0 8px'},'Kg secos por producto'));
+      keys.forEach(k=>{ const d=porProd[k]; const row=el('div',{style:'display:flex;align-items:center;gap:8px;margin:4px 0'});
+        row.appendChild(el('div',{style:'width:160px;font-size:12px;color:#444;overflow:hidden;text-overflow:ellipsis;white-space:nowrap'},prodLabel(k)));
+        const bw=el('div',{style:'flex:1;background:#eef3ee;border-radius:6px;height:18px;overflow:hidden'});
+        bw.appendChild(el('div',{style:'height:100%;width:'+Math.round(d.seco/maxSeco*100)+'%;background:#4a7c59;border-radius:6px'})); row.appendChild(bw);
+        row.appendChild(el('div',{style:'width:72px;text-align:right;font-size:12px;font-weight:600'},fmtKg(d.seco)+' kg')); g.appendChild(row); });
+      p.appendChild(g); }
   }
-  // ---- Stock de materia prima ----
-  const porMP={};
-  lotes.forEach(l=>{ const k=l.materia_prima_id; (porMP[k]=porMP[k]||{rest:0,recib:0,lotes:0}); porMP[k].rest+=Number(l.cantidad_restante)||0; porMP[k].recib+=Number(l.cantidad_kg)||0; porMP[k].lotes++; });
-  const filasMP=Object.keys(porMP).map(k=>{ const d=porMP[k]; const m=mpById[k]||{}; return [ m.nombre||'—', d.lotes, fmtKg(d.recib)+' kg', fmtKg(d.rest)+' kg' ]; })
-    .sort((a,b)=>parseFloat(String(b[3]).replace(/\./g,'').replace(',','.'))-parseFloat(String(a[3]).replace(/\./g,'').replace(',','.')));
-  p.appendChild(tabla('Stock de materia prima (restante)', ['Materia prima','Lotes','Recibido','Disponible'], filasMP));
-  // ---- Detalle de batches ----
-  const filasB=batches.slice().sort((a,b)=>String(b.fecha||'').localeCompare(String(a.fecha||''))).map(b=>{ const pr=prodById[b.producto_id]||{};
-    return [ b.codigo, b.fecha||'—', (pr.codigo||'—'), b.estado==='en_proceso'?'En proceso':(b.estado||'—'),
-      b.consumo_mp!=null?fmtKg(b.consumo_mp)+' kg':'—', b.peso_seco!=null?fmtKg(b.peso_seco)+' kg':'—',
-      b.rendimiento!=null?Number(b.rendimiento).toFixed(1)+'%':'—', b.humedad!=null?Number(b.humedad).toFixed(1)+'%':'—' ]; });
-  p.appendChild(tabla('Detalle de batches', ['Código','Fecha','Producto','Estado','Entrada','Seco','Rend.','Humedad'], filasB));
-  const note=el('p',{class:'hint',style:'margin-top:16px'});
-  note.innerHTML='La <b>humedad</b> se registra al cerrar cada batch (campo "Humedad %" en Producción). Cuando Calidad empiece a medirla, aparecerá aquí el promedio y por batch.';
-  p.appendChild(note);
+
+  if(INF_SUB==='operario'){
+    const porOp={};
+    bdF.forEach(bd=>{ const u=bd.usuario||'—'; (porOp[u]=porOp[u]||{band:0,kg:0,batches:new Set()}); porOp[u].band++; porOp[u].kg+=Number(bd.kg)||0; porOp[u].batches.add(bd.batch_id); });
+    const filas=Object.keys(porOp).sort((a,b)=>porOp[b].kg-porOp[a].kg).map(u=>{ const d=porOp[u];
+      return [ u, d.batches.size, d.band, fmtKg3(d.kg)+' kg', fmtKg3(d.kg/(d.band||1))+' kg' ]; });
+    p.appendChild(el('p',{class:'hint'},'Bandejas cargadas por cada operario (según las hojas de producción). Mide el aporte de cada persona.'));
+    p.appendChild(tablaInf('Producción por operario', ['Operario','Batches','Bandejas','Kg cargados','Prom./bandeja'], filas));
+  }
+
+  if(INF_SUB==='stockpt'){
+    // stock de producto terminado por producto
+    const porProdPT={};
+    ptF.forEach(pt=>{ const k=pt.producto_id; (porProdPT[k]=porProdPT[k]||{bolsas:0,cajas:0,kg:0,lotes:0,liberado:0,cuarentena:0});
+      porProdPT[k].bolsas+=Number(pt.bolsas)||0; porProdPT[k].cajas+=Number(pt.cajas)||0; porProdPT[k].kg+=Number(pt.kg)||0; porProdPT[k].lotes++;
+      if(pt.estado==='liberado') porProdPT[k].liberado+=Number(pt.bolsas)||0; else porProdPT[k].cuarentena+=Number(pt.bolsas)||0; });
+    const filasR=Object.keys(porProdPT).sort((a,b)=>porProdPT[b].bolsas-porProdPT[a].bolsas).map(k=>{ const d=porProdPT[k];
+      return [ prodLabel(k), d.lotes, d.bolsas.toLocaleString('es-CL'), d.cajas.toLocaleString('es-CL'), fmtKg(d.kg)+' kg', d.liberado.toLocaleString('es-CL'), d.cuarentena.toLocaleString('es-CL') ]; });
+    p.appendChild(el('p',{class:'hint'},'Inventario de producto terminado. "Liberado" = disponible para vender; "Cuarentena" = pendiente de liberación por Calidad.'));
+    p.appendChild(tablaInf('Stock de producto terminado por producto', ['Producto','Lotes','Bolsas','Cajas','Kg','Liberadas','En cuarentena'], filasR));
+    // detalle por lote PT
+    const filasL=ptF.slice().sort((a,b)=>String(b.fecha_elab||'').localeCompare(String(a.fecha_elab||''))).map(pt=>{
+      return [ pt.codigo_lote||'—', prodById[pt.producto_id]?prodById[pt.producto_id].codigo:'—', pt.fecha_elab||'—', pt.fecha_venc||'—',
+        (Number(pt.bolsas)||0).toLocaleString('es-CL'), (Number(pt.cajas)||0), estadoPill?estadoPill(pt.estado):(pt.estado||'—') ]; });
+    p.appendChild(tablaInf('Detalle por lote de producto terminado', ['Lote','Producto','Elaboración','Vence','Bolsas','Cajas','Estado'], filasL, ['left','left','left','left','right','right','center']));
+  }
+
+  if(INF_SUB==='fichas'){
+    p.appendChild(fb);
+    p.appendChild(el('p',{class:'hint'},'Ficha completa de cada lote (origen, proceso, rendimiento, humedad, producto terminado). Ábrela e imprime a PDF para auditoría.'));
+    const lista=bF.slice().sort((a,b)=>String(b.fecha||'').localeCompare(String(a.fecha||'')));
+    const filas=lista.map(b=>{ const btn=el('button',{class:'btn sec sm',onclick:()=>fichaLote(b.id)},'Ver / Imprimir ficha');
+      return [ b.codigo, b.fecha||'—', prodById[b.producto_id]?prodById[b.producto_id].codigo:'—',
+        b.estado==='en_proceso'?'En proceso':(b.estado||'—'), b.peso_seco!=null?fmtKg(b.peso_seco)+' kg':'—', btn ]; });
+    p.appendChild(tablaInf('', ['Código','Fecha','Producto','Estado','Seco','Ficha'], filas, ['left','left','left','left','right','center']));
+  }
+}
+async function fichaLote(batchId){
+  const b=(await dbList('batches',{filtros:{id:batchId}})).data[0]; if(!b){ toast('Batch no encontrado'); return; }
+  const prod=(await dbList('productos',{filtros:{id:b.producto_id}})).data[0]||{};
+  const bl=(await dbList('batch_lotes_mp',{filtros:{batch_id:b.id}})).data||[];
+  const mpRows=[]; for(const r of bl){ const l=(await dbList('lotes_mp',{filtros:{id:r.lote_mp_id}})).data[0]; if(l){ const mp=(await dbList('materias_primas',{filtros:{id:l.materia_prima_id}})).data[0]; const pr=(await dbList('proveedores',{filtros:{id:l.proveedor_id}})).data[0]; mpRows.push({mp:mp?mp.nombre:'',lote:l.lote_proveedor,prov:pr?pr.nombre:'',kg:r.kg,recep:l.fecha_recepcion}); } }
+  const bd=(await dbList('bandejas',{filtros:{batch_id:b.id}})).data||[];
+  const porOp={}; bd.forEach(x=>{ const u=x.usuario||'—'; (porOp[u]=porOp[u]||{n:0,kg:0}); porOp[u].n++; porOp[u].kg+=Number(x.kg)||0; });
+  const pt=(await dbList('lotes_pt',{filtros:{batch_id:b.id}})).data[0];
+  const esc2=s=>esc(s==null?'':String(s));
+  const row=(a,b2)=>'<tr><td style="width:38%"><b>'+a+'</b></td><td>'+b2+'</td></tr>';
+  let html='<div class="hd"><div><h1>Ficha de lote — '+esc2(b.codigo)+'</h1>'
+    +'<div class="muted">'+esc2(prod.codigo||'')+' · '+esc2(prod.nombre||'')+' ('+esc2(prod.especie||'')+')</div></div>'
+    +'<div class="muted" style="text-align:right">LYO Patagonia SpA<br>Marca Wild Snout<br>Emitido: '+hoyISO()+'</div></div>';
+  html+='<h2>Producción</h2><table>'
+    +row('Código de batch/lote', esc2(b.codigo))
+    +row('Fecha de producción', esc2(b.fecha))
+    +row('Entrada a proceso (MP)', b.consumo_mp!=null?fmtKg(b.consumo_mp)+' kg':'—')
+    +row('Bandejas', bd.length)
+    +row('Peso seco (producto terminado)', b.peso_seco!=null?fmtKg(b.peso_seco)+' kg':'—')
+    +row('Rendimiento', b.rendimiento!=null?Number(b.rendimiento).toFixed(2)+'%':'—')
+    +row('Humedad', b.humedad!=null?Number(b.humedad).toFixed(1)+'%':'<span style="color:#b26a00">pendiente de medir</span>')
+    +row('Estado', b.estado==='en_proceso'?'En proceso':esc2(b.estado))
+    +'</table>';
+  html+='<h2>Materia prima de origen (trazabilidad)</h2><table><tr><th>Materia prima</th><th>Lote proveedor</th><th>Proveedor</th><th>Recepción</th></tr>'
+    +(mpRows.length?mpRows.map(m=>'<tr><td>'+esc2(m.mp)+'</td><td>'+esc2(m.lote)+'</td><td>'+esc2(m.prov)+'</td><td>'+esc2(m.recep)+'</td></tr>').join(''):'<tr><td colspan="4">—</td></tr>')
+    +'</table>';
+  html+='<h2>Personal</h2><table><tr><th>Operario</th><th>Bandejas</th><th>Kg cargados</th></tr>'
+    +Object.keys(porOp).map(u=>'<tr><td>'+esc2(u)+'</td><td>'+porOp[u].n+'</td><td>'+fmtKg3(porOp[u].kg)+' kg</td></tr>').join('')
+    +'</table>';
+  if(pt){ html+='<h2>Producto terminado</h2><table>'
+    +row('Lote PT', esc2(pt.codigo_lote))
+    +row('Bolsas / Cajas', (Number(pt.bolsas)||0)+' bolsas · '+(Number(pt.cajas)||0)+' cajas')
+    +row('Mercado', esc2(pt.mercado))
+    +row('Elaboración', esc2(pt.fecha_elab))
+    +row('Vencimiento', esc2(pt.fecha_venc))
+    +row('Estado', esc2(pt.estado))
+    +'</table>'; }
+  if(b.observaciones) html+='<h2>Observaciones</h2><div style="font-size:12px">'+esc2(b.observaciones)+'</div>';
+  // modal con vista previa + botón imprimir
+  const body=el('div',{});
+  body.innerHTML='<div style="max-height:60vh;overflow:auto;border:1px solid #eee;padding:12px;border-radius:8px">'+html+'</div>';
+  const root=$('#modalRoot');
+  const imp=el('button',{class:'btn',onclick:()=>imprimirFicha('Ficha '+b.codigo, html)},'🖨 Imprimir / PDF');
+  const modal=el('div',{class:'modal',style:'max-width:680px'}, el('h3',{},'Ficha de lote'), body,
+    el('div',{class:'actions'}, el('button',{class:'btn sec',onclick:()=>root.innerHTML=''},'Cerrar'), imp));
+  const ov=el('div',{class:'ov',onclick:e=>{if(e.target===ov)root.innerHTML='';}}, modal);
+  root.innerHTML=''; root.appendChild(ov);
 }
 
 /* ========================= TEMPERATURAS ========================= */
