@@ -1205,13 +1205,14 @@ async function viewInformes(){
   subs.forEach(([id,lab])=>nav.appendChild(el('button',{class:'btn '+(INF_SUB===id?'':'sec')+' sm',onclick:()=>{INF_SUB=id;viewInformes();}},lab)));
   p.appendChild(nav);
   const loading=el('p',{class:'hint'},'Cargando datos…'); p.appendChild(loading); v.appendChild(p);
-  const [batches,pts,lotes,prods,mps,bandejas]=await Promise.all([
+  const [batches,pts,lotes,prods,mps,bandejas,despachos]=await Promise.all([
     dbList('batches',{limite:5000}).then(r=>r.data||[]),
     dbList('lotes_pt',{limite:5000}).then(r=>r.data||[]),
     dbList('lotes_mp',{limite:5000}).then(r=>r.data||[]),
     dbList('productos',{limite:1000}).then(r=>r.data||[]),
     dbList('materias_primas',{limite:1000}).then(r=>r.data||[]),
-    dbList('bandejas',{limite:20000}).then(r=>r.data||[])
+    dbList('bandejas',{limite:20000}).then(r=>r.data||[]),
+    dbList('despachos',{limite:10000}).then(r=>r.data||[])
   ]);
   loading.remove();
   const prodById={}; prods.forEach(x=>prodById[x.id]=x);
@@ -1289,20 +1290,32 @@ async function viewInformes(){
   }
 
   if(INF_SUB==='stockpt'){
-    // stock de producto terminado por producto
+    // despachado por lote (bolsas)
+    const despByLote={}; despachos.forEach(d=>{ if(d.lote_pt_id) despByLote[d.lote_pt_id]=(despByLote[d.lote_pt_id]||0)+(Number(d.cantidad)||0); });
+    const bar=el('div',{class:'rowbtns',style:'margin:4px 0 2px'});
+    if(canDespachar&&canDespachar()) bar.appendChild(el('button',{class:'btn accent sm',onclick:()=>formDespacho(()=>{INF_SUB='stockpt';viewInformes();})},'+ Registrar factura / guía de despacho'));
+    p.appendChild(bar);
+    p.appendChild(el('p',{class:'hint'},'El stock se descuenta solo con cada factura/guía registrada. "Disponible" = producido − despachado. Solo se despacha producto liberado.'));
+    // por producto
     const porProdPT={};
-    ptF.forEach(pt=>{ const k=pt.producto_id; (porProdPT[k]=porProdPT[k]||{bolsas:0,cajas:0,kg:0,lotes:0,liberado:0,cuarentena:0});
-      porProdPT[k].bolsas+=Number(pt.bolsas)||0; porProdPT[k].cajas+=Number(pt.cajas)||0; porProdPT[k].kg+=Number(pt.kg)||0; porProdPT[k].lotes++;
-      if(pt.estado==='liberado') porProdPT[k].liberado+=Number(pt.bolsas)||0; else porProdPT[k].cuarentena+=Number(pt.bolsas)||0; });
-    const filasR=Object.keys(porProdPT).sort((a,b)=>porProdPT[b].bolsas-porProdPT[a].bolsas).map(k=>{ const d=porProdPT[k];
-      return [ prodLabel(k), d.lotes, d.bolsas.toLocaleString('es-CL'), d.cajas.toLocaleString('es-CL'), fmtKg(d.kg)+' kg', d.liberado.toLocaleString('es-CL'), d.cuarentena.toLocaleString('es-CL') ]; });
-    p.appendChild(el('p',{class:'hint'},'Inventario de producto terminado. "Liberado" = disponible para vender; "Cuarentena" = pendiente de liberación por Calidad.'));
-    p.appendChild(tablaInf('Stock de producto terminado por producto', ['Producto','Lotes','Bolsas','Cajas','Kg','Liberadas','En cuarentena'], filasR));
+    ptF.forEach(pt=>{ const k=pt.producto_id; (porProdPT[k]=porProdPT[k]||{prod:0,desp:0,disp:0,kg:0,lotes:0,liberadas:0,cuarentena:0});
+      const prodB=Number(pt.bolsas)||0, desp=despByLote[pt.id]||0, disp=Math.max(0,prodB-desp);
+      porProdPT[k].prod+=prodB; porProdPT[k].desp+=desp; porProdPT[k].disp+=disp; porProdPT[k].kg+=Number(pt.kg)||0; porProdPT[k].lotes++;
+      if(pt.estado==='liberado') porProdPT[k].liberadas+=disp; else porProdPT[k].cuarentena+=disp; });
+    const filasR=Object.keys(porProdPT).sort((a,b)=>porProdPT[b].disp-porProdPT[a].disp).map(k=>{ const d=porProdPT[k];
+      return [ prodLabel(k), d.lotes, d.prod.toLocaleString('es-CL'), d.desp.toLocaleString('es-CL'), d.disp.toLocaleString('es-CL'), d.liberadas.toLocaleString('es-CL'), d.cuarentena.toLocaleString('es-CL') ]; });
+    p.appendChild(tablaInf('Stock de producto terminado por producto (en bolsas)', ['Producto','Lotes','Producidas','Despachadas','Disponibles','Disp. liberadas','Disp. cuarentena'], filasR));
     // detalle por lote PT
     const filasL=ptF.slice().sort((a,b)=>String(b.fecha_elab||'').localeCompare(String(a.fecha_elab||''))).map(pt=>{
-      return [ pt.codigo_lote||'—', prodById[pt.producto_id]?prodById[pt.producto_id].codigo:'—', pt.fecha_elab||'—', pt.fecha_venc||'—',
-        (Number(pt.bolsas)||0).toLocaleString('es-CL'), (Number(pt.cajas)||0), estadoPill?estadoPill(pt.estado):(pt.estado||'—') ]; });
-    p.appendChild(tablaInf('Detalle por lote de producto terminado', ['Lote','Producto','Elaboración','Vence','Bolsas','Cajas','Estado'], filasL, ['left','left','left','left','right','right','center']));
+      const prodB=Number(pt.bolsas)||0, desp=despByLote[pt.id]||0, disp=Math.max(0,prodB-desp);
+      return [ pt.codigo_lote||'—', prodById[pt.producto_id]?prodById[pt.producto_id].codigo:'—', pt.fecha_venc||'—',
+        prodB.toLocaleString('es-CL'), desp.toLocaleString('es-CL'), disp.toLocaleString('es-CL'), estadoPill?estadoPill(pt.estado):(pt.estado||'—') ]; });
+    p.appendChild(tablaInf('Detalle por lote de producto terminado', ['Lote','Producto','Vence','Producidas','Despachadas','Disponibles','Estado'], filasL, ['left','left','left','right','right','right','center']));
+    // últimos despachos
+    const dOrd=despachos.slice().sort((a,b)=>String(b.fecha||'').localeCompare(String(a.fecha||''))).slice(0,20);
+    const ptById2={}; pts.forEach(x=>ptById2[x.id]=x);
+    const filasD=dOrd.map(d=>{ const pt=ptById2[d.lote_pt_id]||{}; return [ d.fecha||'—', d.cliente||'—', pt.codigo_lote||'—', (Number(d.cantidad)||0).toLocaleString('es-CL')+' bolsas', d.documento||'—', d.destino||'—' ]; });
+    p.appendChild(tablaInf('Últimos despachos registrados', ['Fecha','Cliente','Lote','Cantidad','Documento','Destino'], filasD, ['left','left','left','right','left','left']));
   }
 
   if(INF_SUB==='fichas'){
@@ -1528,33 +1541,47 @@ async function viewDespachos(){
       td(d.documento||'—'), td(d.destino||'—')));
   });
 }
-async function formDespacho(){
-  const {data:lotes}=await dbList('lotes_pt',{filtros:{estado:'liberado'},ordenCol:'fecha_elab',ordenDir:'desc'});
-  if(!lotes||!lotes.length){ toast('No hay lotes liberados para despachar'); return; }
-  const _pm=await mapById('productos'); lotes.forEach(l=>l.productos=_pm[l.producto_id]||null);
-  const opts='<option value="">Elige…</option>'+lotes.map(l=>`<option value="${l.id}">${esc(l.codigo_lote)} · ${l.productos?esc(l.productos.codigo):''}</option>`).join('');
+async function formDespacho(onDone){
+  const [lotesR, despR, prodM] = await Promise.all([
+    dbList('lotes_pt',{filtros:{estado:'liberado'},ordenCol:'fecha_elab',ordenDir:'desc'}).then(r=>r.data||[]),
+    dbList('despachos',{limite:10000}).then(r=>r.data||[]),
+    mapById('productos')
+  ]);
+  const despByLote={}; despR.forEach(d=>{ if(d.lote_pt_id) despByLote[d.lote_pt_id]=(despByLote[d.lote_pt_id]||0)+(Number(d.cantidad)||0); });
+  const dispById={};
+  const disponibles=lotesR.map(l=>{ const prodB=Number(l.bolsas)||0, desp=despByLote[l.id]||0, disp=Math.max(0,prodB-desp); dispById[l.id]=disp; l.productos=prodM[l.producto_id]||null; l._disp=disp; return l; }).filter(l=>l._disp>0);
+  if(!disponibles.length){ toast('No hay lotes liberados con stock disponible. Libera lotes en la pestaña Liberación.'); return; }
+  const opts='<option value="">Elige…</option>'+disponibles.map(l=>`<option value="${l.id}">${esc(l.codigo_lote)} · ${l.productos?esc(l.productos.codigo):''} · disp. ${l._disp} bolsas</option>`).join('');
   const f={
     cliente:inp('Cliente','cliente','','Ej. Petshop Ñuñoa'),
     lote:selRaw('Lote liberado','lote',opts),
-    cant:inp('Cantidad (bolsas o cajas)','cant','','',' number'),
-    doc:inp('Documento (guía / factura)','doc',''),
+    tipo:selRaw('Tipo de documento','tipo','<option value="Factura">Factura</option><option value="Guía de despacho">Guía de despacho</option>'),
+    ndoc:inp('N° de documento','ndoc','','Ej. 1234'),
+    cant:inp('Cantidad (bolsas)','cant','','',' number'),
     destino:inp('Destino','destino',''),
     fecha:inp('Fecha','fecha',hoyISO(),'',' date'),
     vbo:inp('V°B°','vbo',USER.nombre),
   };
-  openModal('Nuevo despacho',
-    [f.cliente.wrap,f.lote.wrap,f.cant.wrap,f.doc.wrap,f.destino.wrap,f.fecha.wrap,fullWrap(f.vbo.wrap)],
+  openModal('Nueva factura / guía de despacho',
+    [f.cliente.wrap,f.lote.wrap,f.tipo.wrap,f.ndoc.wrap,f.cant.wrap,f.destino.wrap,f.fecha.wrap,fullWrap(f.vbo.wrap)],
     async ()=>{
       if(!f.cliente.el.value.trim()){toast('Ingresa el cliente');return false;}
       if(!f.lote.el.value){toast('Elige el lote');return false;}
+      const cant=Number(f.cant.el.value);
+      if(!cant||cant<=0){toast('Ingresa la cantidad de bolsas');return false;}
+      const disp=dispById[f.lote.el.value]||0;
+      if(cant>disp){toast('No puedes despachar '+cant+' bolsas: solo quedan '+disp+' disponibles en ese lote.');return false;}
+      const docTxt=(f.tipo.el.value||'Documento')+(f.ndoc.el.value.trim()?(' N° '+f.ndoc.el.value.trim()):'');
       const obj={fecha:f.fecha.el.value||hoyISO(), cliente:f.cliente.el.value.trim(),
-        documento:f.doc.el.value.trim()||null, lote_pt_id:f.lote.el.value,
-        cantidad:f.cant.el.value?Number(f.cant.el.value):null, destino:f.destino.el.value.trim()||null,
+        documento:docTxt, lote_pt_id:f.lote.el.value,
+        cantidad:cant, destino:f.destino.el.value.trim()||null,
         despachado_por:USER.nombre, vbo:f.vbo.el.value.trim()||null};
       const r=await dbInsert('despachos',obj);
       if(r.error){toast('Error: '+r.error.message);return false;}
-      await bitacora('despacho','despachos',f.lote.el.value,obj);
-      toast('Despacho registrado'); viewDespachos(); return true;
+      await bitacora('despacho','despachos',f.lote.el.value,{doc:docTxt,cant});
+      toast('Despacho registrado: −'+cant+' bolsas. Quedan '+(disp-cant)+' en el lote.');
+      if(typeof onDone==='function') onDone(); else viewDespachos();
+      return true;
     });
 }
 
