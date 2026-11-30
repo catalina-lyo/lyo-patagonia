@@ -687,6 +687,9 @@ async function viewProduccion(){
     if(b.estado==='cuarentena'){
       acc.appendChild(el('button',{class:'link',onclick:()=>formConfirmarCajas(b)},'Confirmar cajas'));
     }
+    if(b.estado!=='en_proceso' && canCalidad()){
+      acc.appendChild(el('button',{class:'link',style:b.humedad!=null?'':'color:#b26a00',onclick:()=>formHumedad(b)}, b.humedad!=null?('Humedad '+Number(b.humedad).toFixed(1)+'%'):'+ Humedad'));
+    }
     if(USER.rol==='admin'){
       acc.appendChild(el('button',{class:'link',onclick:()=>formEditarBatch(b)},'Editar'));
       acc.appendChild(el('button',{class:'link',style:'color:#b00',onclick:()=>eliminarBatch(b)},'Eliminar'));
@@ -1133,6 +1136,35 @@ async function eliminarBatch(b){
   const ov=el('div',{class:'ov',onclick:e=>{if(e.target===ov)root.innerHTML='';}}, modal);
   root.innerHTML=''; root.appendChild(ov);
 }
+
+/* ---- Registrar / editar la humedad del batch (Calidad) ---- */
+async function formHumedad(b){
+  const prod=(await dbList('productos',{filtros:{id:b.producto_id}})).data[0]||{};
+  const hum=el('input',{class:'field',type:'number',step:'0.1',placeholder:'% humedad (ej. 4,5)'});
+  if(b.humedad!=null) hum.value=b.humedad;
+  const resp=userSelectOr(USER.nombre);
+  const fecha=el('input',{class:'field',type:'date',value:hoyISO()});
+  const obs=el('input',{class:'field',placeholder:'opcional (equipo, método)'});
+  const body=el('div',{},
+    el('div',{class:'hint'}, 'Batch '+esc(b.codigo)+' · '+(prod.nombre||'')+' · peso seco '+(b.peso_seco!=null?fmtKg(b.peso_seco)+' kg':'s/d')),
+    el('p',{class:'hint'},'Calidad mide la humedad del producto al salir del liofilizador y la registra aquí. (La actividad de agua / aw se agregará cuando tengan el equipo.)'),
+    lab('Humedad (%)',hum),
+    row2(lab('Medido por',resp), lab('Fecha',fecha)),
+    lab('Observación',obs));
+  openCustomModal('Registrar humedad', body, async ()=>{
+    if(hum.value===''){ toast('Ingresa la humedad'); return false; }
+    const h=Number(hum.value);
+    const up=await dbUpdate('batches',b.id,{humedad:h});
+    if(up.error){ toast('Error: '+up.error.message); return false; }
+    // registro trazable en registros_calidad
+    await dbInsert('registros_calidad',{tipo:'humedad',fecha:fecha.value||hoyISO(),responsable:(resp.value||USER.nombre),
+      datos:{batch:b.codigo,humedad:h,obs:obs.value.trim()||null}, verificado_por:null});
+    await bitacora('humedad','batches',b.codigo,{humedad:h});
+    const alerta = h>5 ? ' ⚠️ sobre 5% (revisar)' : '';
+    toast('Humedad registrada: '+h+'%'+alerta); viewProduccion(); return true;
+  });
+}
+function userSelectOr(def){ const i=el('input',{class:'field',value:def||''}); return i; }
 
 /* ========================= INFORMES ========================= */
 async function viewInformes(){
