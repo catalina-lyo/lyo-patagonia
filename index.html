@@ -225,6 +225,26 @@ const LOGO = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAKQAAABICAYAAAB4M164
 let USER = null;           // {id, nombre, rol}
 let CACHE = { mp:[], prov:[] };
 
+/* ===== Sesión recordada por dispositivo (evita re-login en cada recarga) ===== */
+const SESSION_KEY = 'ws_sesion_v1';
+const SESSION_HORAS = 12;   // dura el turno; luego pide login de nuevo
+function guardarSesion(){ try{ if(USER&&USER.token) localStorage.setItem(SESSION_KEY, JSON.stringify({user:USER, exp:Date.now()+SESSION_HORAS*3600*1000})); }catch(e){} }
+function limpiarSesion(){ try{ localStorage.removeItem(SESSION_KEY); }catch(e){} }
+async function restaurarSesion(){
+  let s=null;
+  try{ s=JSON.parse(localStorage.getItem(SESSION_KEY)||'null'); }catch(e){ s=null; }
+  if(!s || !s.user || !s.user.token || !s.exp || Date.now()>s.exp){ limpiarSesion(); return false; }
+  USER=s.user;
+  const chk=await dbCount('productos');           // valida que el token siga vigente
+  if(chk.error){ USER=null; limpiarSesion(); return false; }
+  $('#login').classList.add('hidden');
+  $('#app').classList.remove('hidden');
+  $('#whoName').textContent=USER.nombre;
+  $('#whoRol').textContent=rolLabel(USER.rol);
+  buildTabs(); go('inicio');
+  return true;
+}
+
 /* ========================= HELPERS ========================= */
 const $ = s => document.querySelector(s);
 const el = (t,a={},...kids)=>{const n=document.createElement(t);
@@ -276,6 +296,7 @@ async function login(){
   if(!data || !data.length){ msg.className='msg err'; msg.textContent='PIN incorrecto.';
     $('#loginPin').value=''; return; }
   USER = data[0];
+  guardarSesion();
   bitacora('login','usuarios',USER.id,null);
   $('#login').classList.add('hidden');
   $('#app').classList.remove('hidden');
@@ -285,6 +306,7 @@ async function login(){
   buildTabs(); go('inicio');
 }
 function logout(){ try{ if(USER&&USER.token) sb.rpc('fn_logout',{p_token:USER.token}); }catch(e){}
+  limpiarSesion();
   USER=null; CACHE={mp:[],prov:[]}; $('#app').classList.add('hidden');
   $('#login').classList.remove('hidden'); $('#loginNombre').value=''; }
 function rolLabel(r){return {admin:'Administrador',operario:'Operario',calidad:'Calidad',
@@ -2426,6 +2448,7 @@ $('#loginPin').addEventListener('keydown',e=>{if(e.key==='Enter')login();});
 document.getElementById('loginLogo').src=LOGO;
 document.getElementById('headerLogo').src=LOGO;
 cargarUsuariosLogin();
+restaurarSesion();
 </script>
 </body>
 </html>
