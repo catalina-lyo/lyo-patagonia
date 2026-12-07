@@ -1,0 +1,17 @@
+name: keepalive-supabase
+# Mantiene despierto el proyecto de Supabase (plan gratuito se pausa por inactividad).
+on:
+  schedule:
+    - cron: '23 12 * * *'   # ~09:23 Chile todos los dias
+  workflow_dispatch:         # permite correrlo a mano
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Consultar Supabase
+        run: |
+          code=$(curl -sS -o /dev/null -w "%{http_code}" \
+            "https://gnanvrltpqizlrjasqbv.supabase.co/rest/v1/productos?select=id&limit=1" \
+            -H "apikey: sb_publishable_l0NIjpzJndirIu0zdA7iWQ_-CR_plMh")
+          echo "Supabase respondio HTTP $code"
+          test "$code" = "200"
