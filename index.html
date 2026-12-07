@@ -320,7 +320,7 @@ function rolLabel(r){return {admin:'Administrador',operario:'Operario',calidad:'
 /* ========================= NAV (agrupada: pocas pestañas + subpestañas) ========================= */
 const VIEWMAP = {inicio:viewInicio, recepcion:viewRecepcion, stock:viewStock, produccion:viewProduccion,
   temperaturas:viewTemperaturas, informes:viewInformes, liberacion:viewLiberacion, despachos:viewDespachos,
-  trazabilidad:viewTrazabilidad, calidad:viewCalidad, mp:viewMP, prod:viewProd, prov:viewProv,
+  trazabilidad:viewTrazabilidad, calidad:viewCalidad, plagas:viewPlagas, mp:viewMP, prod:viewProd, prov:viewProv,
   usuarios:viewUsuarios, cuenta:viewCuenta};
 const SECTIONS = [
   {id:'inicio', label:'Inicio', view:'inicio'},
@@ -336,6 +336,7 @@ const SECTIONS = [
   {id:'calidad', label:'Calidad', children:[
     {id:'liberacion', label:'Liberación', view:'liberacion'},
     {id:'calidad', label:'Registros', view:'calidad'},
+    {id:'plagas', label:'Control de plagas', view:'plagas'},
   ]},
   {id:'trazabilidad', label:'Trazabilidad', view:'trazabilidad'},
   {id:'informes', label:'Informes', view:'informes'},
@@ -2002,6 +2003,91 @@ function formDoc(d){
       if(r.error){toast('Error: '+r.error.message);return false;}
       await bitacora(d?'editar_doc':'crear_doc','documentos_controlados',obj.codigo,obj);
       toast(d?'Documento actualizado':'Documento creado'); viewCalidad(); return true;
+    });
+}
+
+/* ========================= CONTROL DE PLAGAS ========================= */
+const PLAGAS_EMPRESA = {
+  nombre:'BGSH — Control y Prevención de Plagas',
+  contacto:'Francisco Vega Droguett (Ingeniero en Medio Ambiente)',
+  fono:'+56 9 5729 2173', email:'fvega@bgsh.cl',
+  correoUrl:'https://mail.google.com/mail/?authuser=catalina@lyo.cl#all/thread-f:1874780682796633315'
+};
+async function viewPlagas(){
+  const v=$('#view'); v.innerHTML='';
+
+  // 1) Empresa del servicio
+  const pe=el('div',{class:'panel'});
+  pe.appendChild(el('h2',{},'Control de plagas'));
+  pe.appendChild(el('p',{class:'hint'},'Programa de control y prevención de plagas con empresa externa certificada. Documentos del programa y monitoreo mensual de cebaderas. Requisito para SAG / HACCP.'));
+  const card=el('div',{style:'border:1px solid var(--line);border-radius:10px;padding:14px;margin-top:8px'});
+  card.appendChild(el('div',{style:'font-weight:800;color:var(--brand-d);margin-bottom:8px'},'Empresa del servicio'));
+  card.appendChild(kv('Empresa', PLAGAS_EMPRESA.nombre));
+  card.appendChild(kv('Contacto', PLAGAS_EMPRESA.contacto));
+  card.appendChild(kv('Teléfono', PLAGAS_EMPRESA.fono));
+  card.appendChild(kv('Email', PLAGAS_EMPRESA.email));
+  card.appendChild(el('div',{style:'margin-top:8px'}, el('a',{href:PLAGAS_EMPRESA.correoUrl,target:'_blank'},'Abrir correo con los documentos ↗')));
+  pe.appendChild(card); v.appendChild(pe);
+
+  // 2) Documentos del programa (documentos_controlados con código CP-)
+  const pd=el('div',{class:'panel'});
+  pd.appendChild(el('h2',{},'Documentos del programa'));
+  pd.appendChild(el('p',{class:'hint'},'Certificado de higiene ambiental, protocolos de aplicación y hojas de seguridad de los productos. El enlace abre el correo donde está el archivo.'));
+  const barD=el('div',{class:'rowbtns'}); barD.appendChild(el('div',{class:'spacer'}));
+  if(canCalidad()) barD.appendChild(el('button',{class:'btn sec sm',onclick:()=>formDoc()},'+ Nuevo documento'));
+  pd.appendChild(barD);
+  const wrapD=el('div',{class:'tbl-wrap'}); const tbodyD=el('tbody');
+  wrapD.appendChild(el('table',{}, el('thead',{}, el('tr',{}, th('Código'),th('Documento'),th('Versión'),th('Vigente desde'),th('Archivo'),th(''))), tbodyD));
+  pd.appendChild(wrapD); v.appendChild(pd);
+  const dres=await dbList('documentos_controlados',{ordenCol:'codigo'});
+  const docsCP=(dres.data||[]).filter(d=>/^CP/i.test(d.codigo||''));
+  if(!docsCP.length){ tbodyD.appendChild(trMsg('Aún no hay documentos de control de plagas.')); }
+  else docsCP.forEach(d=>{
+    tbodyD.appendChild(el('tr',{},
+      td(d.codigo||'—'), td(d.nombre), td('v'+(d.version||'01')), td(d.vigencia_desde||'—'),
+      td(d.archivo_url?el('a',{href:d.archivo_url,target:'_blank'},'Abrir ↗'):'—'),
+      td(canCalidad()?el('button',{class:'link',onclick:()=>formDoc(d)},'Editar'):'')));
+  });
+
+  // 3) Monitoreo mensual de cebaderas (registros_calidad tipo control_plagas)
+  const pm=el('div',{class:'panel'});
+  pm.appendChild(el('h2',{},'Monitoreo de cebaderas'));
+  pm.appendChild(el('p',{class:'hint'},'Registro mes a mes de la inspección de cebaderas: consumo, hallazgos y acciones. Guarda el enlace a la planilla del mes.'));
+  const barM=el('div',{class:'rowbtns'}); barM.appendChild(el('div',{class:'spacer'}));
+  if(canCalidad()) barM.appendChild(el('button',{class:'btn accent sm',onclick:()=>formMonitoreoPlagas()},'+ Registrar monitoreo'));
+  pm.appendChild(barM);
+  const wrapM=el('div',{class:'tbl-wrap'}); const tbodyM=el('tbody');
+  wrapM.appendChild(el('table',{}, el('thead',{}, el('tr',{}, th('Mes'),th('Fecha'),th('Responsable'),th('Resultado'),th('Planilla'))), tbodyM));
+  pm.appendChild(wrapM); v.appendChild(pm);
+  const mres=await dbList('registros_calidad',{filtros:{tipo:'control_plagas'},ordenCol:'fecha',ordenDir:'desc'});
+  const mons=(mres.data||[]);
+  if(!mons.length){ tbodyM.appendChild(trMsg('Aún no hay monitoreos registrados.')); }
+  else mons.forEach(m=>{ const dd=m.datos||{};
+    tbodyM.appendChild(el('tr',{},
+      td(dd.mes||'—'), td(m.fecha||'—'), td(m.responsable||'—'), td(dd.resultado||dd.hallazgos||'—'),
+      td(dd.archivo_url?el('a',{href:dd.archivo_url,target:'_blank'},'Abrir ↗'):'—')));
+  });
+}
+function formMonitoreoPlagas(){
+  const f={
+    mes:inp('Mes (AAAA-MM)','mes','','Ej. 2026-08'),
+    fecha:inp('Fecha de la visita','fecha',hoyISO(),'',' date'),
+    resp:inp('Responsable / empresa','resp','BGSH - Francisco Vega'),
+    result:inp('Resultado','result','','Ej. Sin actividad de plagas'),
+    hall:inpArea('Hallazgos / acciones','hall',''),
+    url:inp('Enlace a la planilla (correo / archivo)','url','','Opcional'),
+  };
+  openModal('Registrar monitoreo de cebaderas',
+    [f.mes.wrap,f.fecha.wrap,f.resp.wrap,f.result.wrap,fullWrap(f.hall.wrap),fullWrap(f.url.wrap)],
+    async ()=>{
+      if(!f.mes.el.value.trim()){ toast('Indica el mes'); return false; }
+      const datos={mes:f.mes.el.value.trim(), resultado:f.result.el.value.trim()||null,
+        hallazgos:f.hall.el.value.trim()||null, archivo_url:f.url.el.value.trim()||null};
+      const r=await dbInsert('registros_calidad',{tipo:'control_plagas', fecha:f.fecha.el.value||hoyISO(),
+        responsable:f.resp.el.value.trim()||USER.nombre, datos, verificado_por:null});
+      if(r.error){ toast('Error: '+r.error.message); return false; }
+      await bitacora('control_plagas','registros_calidad',f.mes.el.value.trim(),datos);
+      toast('Monitoreo registrado'); viewPlagas(); return true;
     });
 }
 
