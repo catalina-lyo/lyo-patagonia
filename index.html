@@ -200,6 +200,19 @@
 const SUPA_URL = "https://gnanvrltpqizlrjasqbv.supabase.co";
 const SUPA_KEY = "sb_publishable_l0NIjpzJndirIu0zdA7iWQ_-CR_plMh";
 const sb = supabase.createClient(SUPA_URL, SUPA_KEY);
+// Reintento automático: si la base está "despertando" (cold start) o hay un bache de red,
+// reintenta en silencio hasta 4 veces antes de mostrar error.
+async function sbrpc(fn,args){
+  const call=()=>sb['rpc'](fn,args);
+  let last;
+  for(let i=0;i<4;i++){
+    try{ const r=await call(); last=r; if(!r.error) return r;
+      if(!/fetch|network|timeout|conn|50\d|aborted/i.test(String(r.error.message||''))) return r;
+    }catch(e){ last={data:null,error:{message:String(e&&e.message||e)}}; }
+    await new Promise(s=>setTimeout(s, 700*(i+1)));
+  }
+  return last||{data:null,error:{message:'sin respuesta'}};
+}
 const COMPANY = {
   razon:'Lyo Patagonia SpA',
   dir:'Jotabeche 1297, Estación Central, Santiago',
@@ -224,17 +237,17 @@ function esc(s){return (s==null?'':String(s)).replace(/[&<>"]/g,c=>({'&':'&amp;'
 
 /* ===== Capa de datos SEGURA: todo pasa por funciones con token de sesión ===== */
 async function dbList(tabla, o={}){
-  const {data,error}=await sb.rpc('api_select',{p_token:USER.token, p_tabla:tabla,
+  const {data,error}=await sbrpc('api_select',{p_token:USER.token, p_tabla:tabla,
     p_filtros:o.filtros||{}, p_orden_col:o.ordenCol||null, p_orden_dir:o.ordenDir||'asc',
     p_limite:o.limite||1000, p_nulls_last:o.nullsLast!==false});
   return {data: error?null:(data||[]), error};
 }
 async function dbGet(tabla, id){ const {data,error}=await dbList(tabla,{filtros:{id}}); return {data:(data&&data[0])||null, error}; }
-async function dbInsert(tabla, obj){ const {data,error}=await sb.rpc('api_insert',{p_token:USER.token,p_tabla:tabla,p_data:obj}); return {data,error}; }
-async function dbInsertMany(tabla, rows){ if(!rows||!rows.length) return {error:null}; const {error}=await sb.rpc('api_insert_rows',{p_token:USER.token,p_tabla:tabla,p_rows:rows}); return {error}; }
-async function dbUpdate(tabla, id, obj){ const {data,error}=await sb.rpc('api_update',{p_token:USER.token,p_tabla:tabla,p_id:id,p_data:obj}); return {data,error}; }
-async function dbDeleteEq(tabla, campo, valor){ const {error}=await sb.rpc('api_delete',{p_token:USER.token,p_tabla:tabla,p_campo:campo,p_valor:valor}); return {error}; }
-async function dbCount(tabla, filtros={}){ const {data,error}=await sb.rpc('api_count',{p_token:USER.token,p_tabla:tabla,p_filtros:filtros}); return {count: error?0:(data||0), error}; }
+async function dbInsert(tabla, obj){ const {data,error}=await sbrpc('api_insert',{p_token:USER.token,p_tabla:tabla,p_data:obj}); return {data,error}; }
+async function dbInsertMany(tabla, rows){ if(!rows||!rows.length) return {error:null}; const {error}=await sbrpc('api_insert_rows',{p_token:USER.token,p_tabla:tabla,p_rows:rows}); return {error}; }
+async function dbUpdate(tabla, id, obj){ const {data,error}=await sbrpc('api_update',{p_token:USER.token,p_tabla:tabla,p_id:id,p_data:obj}); return {data,error}; }
+async function dbDeleteEq(tabla, campo, valor){ const {error}=await sbrpc('api_delete',{p_token:USER.token,p_tabla:tabla,p_campo:campo,p_valor:valor}); return {error}; }
+async function dbCount(tabla, filtros={}){ const {data,error}=await sbrpc('api_count',{p_token:USER.token,p_tabla:tabla,p_filtros:filtros}); return {count: error?0:(data||0), error}; }
 async function mapById(tabla){ const {data}=await dbList(tabla,{limite:5000}); const m={}; (data||[]).forEach(r=>m[r.id]=r); return m; }
 
 async function bitacora(accion, entidad, entidad_id, detalle){
@@ -245,7 +258,7 @@ async function bitacora(accion, entidad, entidad_id, detalle){
 /* ========================= LOGIN ========================= */
 async function cargarUsuariosLogin(){
   const sel = $('#loginNombre');
-  const { data, error } = await sb.rpc('fn_usuarios_lista');
+  const { data, error } = await sbrpc('fn_usuarios_lista');
   if(error){ sel.innerHTML='<option value="">(error de conexión)</option>'; return; }
   sel.innerHTML = '<option value="">Elige tu nombre…</option>' +
     (data||[]).map(u=>`<option value="${esc(u.nombre)}">${esc(u.nombre)}</option>`).join('');
@@ -257,7 +270,7 @@ async function login(){
   if(!nombre){ msg.className='msg err'; msg.textContent='Elige tu usuario.'; return; }
   if(!pin){ msg.className='msg err'; msg.textContent='Escribe tu PIN.'; return; }
   $('#btnLogin').disabled=true; $('#btnLogin').textContent='Entrando…';
-  const { data, error } = await sb.rpc('fn_login',{ p_nombre:nombre, p_pin:pin });
+  const { data, error } = await sbrpc('fn_login',{ p_nombre:nombre, p_pin:pin });
   $('#btnLogin').disabled=false; $('#btnLogin').textContent='Entrar';
   if(error){ msg.className='msg err'; msg.textContent='Error: '+error.message; return; }
   if(!data || !data.length){ msg.className='msg err'; msg.textContent='PIN incorrecto.';
@@ -1131,7 +1144,7 @@ async function eliminarBatch(b){
   del.addEventListener('click',async()=>{
     del.disabled=true; del.textContent='Eliminando…';
     try{
-      const {error}=await sb.rpc('fn_eliminar_batch',{p_token:USER.token,p_batch_id:b.id});
+      const {error}=await sbrpc('fn_eliminar_batch',{p_token:USER.token,p_batch_id:b.id});
       if(error){ toast(error.message==='NO_AUTORIZADO'?'Solo un administrador puede eliminar batches.':('Error: '+error.message)); del.disabled=false; del.textContent='Eliminar definitivamente'; return; }
       await bitacora('eliminar_batch','batches',b.codigo,{devuelto:devuelve});
       toast('Batch '+b.codigo+' eliminado.'); root.innerHTML=''; viewProduccion();
@@ -1934,7 +1947,7 @@ async function formHacerChecklist(pl, planRow){
   const {data:items}=await dbList('checklist_items',{filtros:{plantilla_id:pl.id,activo:true},ordenCol:'orden'});
   if(!items||!items.length){toast('Esta plantilla no tiene puntos.');return;}
   const esHigiene=(pl.zona||'').toLowerCase().includes('personal');
-  const {data:_us}=await sb.rpc('fn_usuarios_lista'); const USERS=(_us||[]).map(u=>u.nombre);
+  const {data:_us}=await sbrpc('fn_usuarios_lista'); const USERS=(_us||[]).map(u=>u.nombre);
   // responsable sugerido desde la planificación semanal (hoy + esta plantilla)
   const {data:_plan}=await dbList('plan_semanal',{filtros:{fecha:hoyISO(),plantilla_id:pl.id}});
   const DEF_RESP=(_plan&&_plan[0]&&_plan[0].responsable)||USER.nombre;
@@ -2138,7 +2151,7 @@ async function calPlan(host){
   nav.appendChild(el('button',{class:'btn sec sm',onclick:()=>{PLAN_WEEK=mondayOf(hoyISO());viewCalidad();}},'Hoy'));
   p.appendChild(nav); host.appendChild(p);
   const {data:plns}=await dbList('checklist_plantillas',{filtros:{activo:true},ordenCol:'zona'});
-  const {data:_us}=await sb.rpc('fn_usuarios_lista'); const USERS=(_us||[]).map(u=>u.nombre);
+  const {data:_us}=await sbrpc('fn_usuarios_lista'); const USERS=(_us||[]).map(u=>u.nombre);
   const fechas=[0,1,2,3,4,5,6].map(i=>addDaysISO(PLAN_WEEK,i));
   const {data:asigAll}=await dbList('plan_semanal',{limite:5000});
   const key=(f,pl)=>f+'|'+pl;
@@ -2232,7 +2245,7 @@ async function viewUsuarios(){
   const tbl=el('table',{}, el('thead',{}, el('tr',{},
     th('Nombre'),th('Rol'),th('Estado'),th('Acciones'))), tbody);
   wrap.appendChild(tbl); p.appendChild(wrap); v.appendChild(p);
-  const {data,error}=await sb.rpc('fn_usuarios_admin');
+  const {data,error}=await sbrpc('fn_usuarios_admin');
   if(error){tbody.appendChild(trMsg('Error: '+error.message));return;}
   (data||[]).forEach(u=>{
     const acc=el('div',{class:'rowbtns',style:'margin:0'});
@@ -2255,7 +2268,7 @@ function formUsuario(){
       const nombre=f.nombre.el.value.trim(), pin=f.pin.el.value.trim(), rol=f.rol.el.value;
       if(!nombre||!pin){toast('Nombre y PIN son obligatorios');return false;}
       if(pin.length<4){toast('El PIN debe tener al menos 4 dígitos');return false;}
-      const {error}=await sb.rpc('fn_crear_usuario',{p_nombre:nombre,p_pin:pin,p_rol:rol});
+      const {error}=await sbrpc('fn_crear_usuario',{p_nombre:nombre,p_pin:pin,p_rol:rol});
       if(error){toast('Error: '+error.message);return false;}
       await bitacora('crear','usuarios',nombre,{rol});
       toast('Usuario creado'); viewUsuarios(); return true;
@@ -2265,7 +2278,7 @@ function formRol(u){
   const rol=sel('Rol','rol',[['operario','Operario (solo Recepción y Producción)'],['calidad','Calidad'],['bodega','Bodega'],['admin','Administrador'],['lectura','Solo lectura']], u.rol);
   openModal('Cambiar rol de '+u.nombre,[fullWrap(rol.wrap)],
     async ()=>{
-      const {error}=await sb.rpc('fn_set_rol',{p_id:u.id,p_rol:rol.el.value});
+      const {error}=await sbrpc('fn_set_rol',{p_id:u.id,p_rol:rol.el.value});
       if(error){toast('Error: '+error.message);return false;}
       await bitacora('cambiar_rol','usuarios',u.id,{rol:rol.el.value});
       toast('Rol actualizado'); viewUsuarios(); return true;
@@ -2277,14 +2290,14 @@ function resetPin(u){
     async ()=>{
       const pin=f.pin.el.value.trim();
       if(pin.length<4){toast('El PIN debe tener al menos 4 dígitos');return false;}
-      const {error}=await sb.rpc('fn_reset_pin',{p_id:u.id,p_pin_nuevo:pin});
+      const {error}=await sbrpc('fn_reset_pin',{p_id:u.id,p_pin_nuevo:pin});
       if(error){toast('Error: '+error.message);return false;}
       await bitacora('reset_pin','usuarios',u.id,null);
       toast('PIN actualizado'); return true;
     });
 }
 async function toggleActivo(u){
-  const {error}=await sb.rpc('fn_set_activo',{p_id:u.id,p_activo:!u.activo});
+  const {error}=await sbrpc('fn_set_activo',{p_id:u.id,p_activo:!u.activo});
   if(error){toast('Error: '+error.message);return;}
   await bitacora(u.activo?'desactivar':'activar','usuarios',u.id,null);
   toast(u.activo?'Usuario desactivado':'Usuario activado'); viewUsuarios();
@@ -2310,7 +2323,7 @@ function viewCuenta(){
     if(n.length<4){toast('El PIN nuevo debe tener al menos 4 dígitos');return;}
     if(n!==r){toast('Los PIN nuevos no coinciden');return;}
     btn.disabled=true;
-    const {data,error}=await sb.rpc('fn_cambiar_pin',{p_id:USER.id,p_pin_actual:a,p_pin_nuevo:n});
+    const {data,error}=await sbrpc('fn_cambiar_pin',{p_id:USER.id,p_pin_actual:a,p_pin_nuevo:n});
     btn.disabled=false;
     if(error){toast('Error: '+error.message);return;}
     if(!data){toast('El PIN actual no es correcto');return;}
