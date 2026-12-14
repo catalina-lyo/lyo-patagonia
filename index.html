@@ -1120,6 +1120,7 @@ async function formConfirmarCajas(batch, lp){
     if(uCaja){ nCajas=Number(cajas.value)||0; nSueltas=Number(sueltas.value)||0; if(nCajas<=0 && nSueltas<=0){ toast('Ingresa las cajas que salieron'); return false; } conf=nCajas*uCaja+nSueltas; }
     else { conf=Number(bolsasDir.value)||0; if(conf<=0){ toast('Ingresa las bolsas que salieron'); return false; } }
     const up=await dbUpdate('lotes_pt',lp.id,{cajas_confirmadas:nCajas,bolsas_sueltas:nSueltas,bolsas_confirmadas:conf,
+      bolsas:conf,  // el stock pasa a reflejar lo REAL envasado (antes quedaba en teórico)
       cajas:(uCaja?nCajas:(lp.cajas||0)),encajado_por:USER.nombre,encajado_at:new Date().toISOString()});
     if(up.error){ toast('Error: '+up.error.message); return false; }
     await bitacora('encajado','lotes_pt',batch.codigo,{esperadas,confirmadas:conf,cajas:nCajas,sueltas:nSueltas});
@@ -1316,12 +1317,13 @@ function imprimirFicha(titulo, bodyHtml){
   w.document.close(); w.focus(); setTimeout(()=>{ try{w.print();}catch(e){} },350);
 }
 async function viewInformes(){
+  if(!['resumen','stock','ventas','prod','mp','fichas'].includes(INF_SUB)) INF_SUB='resumen';
   const v=$('#view'); v.innerHTML='';
   const p=el('div',{class:'panel'});
-  p.appendChild(el('h2',{},'Informes de producción'));
-  const subs=[['resumen','Resumen'],['producto','Por producto'],['operario','Por operario'],['stockpt','Stock terminado'],['fichas','Fichas de lote']];
+  p.appendChild(el('h2',{},'Informes'));
+  const subs=[['resumen','Resumen'],['stock','Stock disponible'],['ventas','Ventas y despachos'],['prod','Ranking producción'],['mp','Materia prima'],['fichas','Fichas de lote']];
   const nav=el('div',{class:'rowbtns',style:'margin:8px 0 4px;flex-wrap:wrap'});
-  subs.forEach(([id,lab])=>nav.appendChild(el('button',{class:'btn '+(INF_SUB===id?'':'sec')+' sm',onclick:()=>{INF_SUB=id;viewInformes();}},lab)));
+  subs.forEach(([id,labl])=>nav.appendChild(el('button',{class:'btn '+(INF_SUB===id?'':'sec')+' sm',onclick:()=>{INF_SUB=id;viewInformes();}},labl)));
   p.appendChild(nav);
   const loading=el('p',{class:'hint'},'Cargando datos…'); p.appendChild(loading); v.appendChild(p);
   const [batches,pts,lotes,prods,mps,bandejas,despachos]=await Promise.all([
@@ -1337,7 +1339,15 @@ async function viewInformes(){
   const prodById={}; prods.forEach(x=>prodById[x.id]=x);
   const mpById={}; mps.forEach(x=>mpById[x.id]=x);
   const batchById={}; batches.forEach(x=>batchById[x.id]=x);
+  const ptById={}; pts.forEach(x=>ptById[x.id]=x);
   const prodLabel=id=>{ const pr=prodById[id]||{}; return (pr.codigo||'—')+' · '+(pr.nombre||'')+(pr.especie?(' ('+pr.especie+')'):''); };
+  const money=n=> n==null?'—':('$'+Math.round(Number(n)||0).toLocaleString('es-CL'));
+  const num=n=>(Number(n)||0).toLocaleString('es-CL');
+  // bolsas REALES: usa lo confirmado si existe; si no, el teórico (marcado estimado)
+  const bolsasReales=pt=> pt.bolsas_confirmadas!=null?Number(pt.bolsas_confirmadas):(Number(pt.bolsas)||0);
+  const esReal=pt=> pt.bolsas_confirmadas!=null;
+  // monto $ de un despacho (si está registrado el precio)
+  const montoDesp=d=> d.monto!=null?Number(d.monto):(d.precio_unitario!=null?Number(d.precio_unitario)*(Number(d.cantidad)||0):null);
   // ---- Barra de filtros ----
   const fb=el('div',{style:'display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;margin:12px 0;padding:12px;background:#f6faf6;border:1px solid #dde7dd;border-radius:10px'});
   const iD=el('input',{class:'field',type:'date',style:'max-width:150px'}); iD.value=INF_DESDE;
@@ -1347,7 +1357,6 @@ async function viewInformes(){
   const bAp=el('button',{class:'btn sm',onclick:()=>{INF_DESDE=iD.value;INF_HASTA=iH.value;INF_PROD=iP.value;viewInformes();}},'Aplicar');
   const bLi=el('button',{class:'btn sec sm',onclick:()=>{INF_DESDE='';INF_HASTA='';INF_PROD='';viewInformes();}},'Limpiar');
   fb.appendChild(lab('Desde',iD)); fb.appendChild(lab('Hasta',iH)); fb.appendChild(lab('Producto',iP)); fb.appendChild(bAp); fb.appendChild(bLi);
-  const filtActivo = INF_DESDE||INF_HASTA||INF_PROD;
   if(INF_SUB!=='fichas') p.appendChild(fb);
   // ---- aplicar filtros ----
   function inRango(f){ if(INF_DESDE && String(f||'')<INF_DESDE) return false; if(INF_HASTA && String(f||'')>INF_HASTA) return false; return true; }
@@ -1357,86 +1366,128 @@ async function viewInformes(){
   const enProc=bF.filter(b=>b.estado==='en_proceso');
   const ptF = pts.filter(pt=> (!INF_PROD||pt.producto_id===INF_PROD) && inRango((batchById[pt.batch_id]||{}).fecha));
   const bdF = bandejas.filter(bd=> bFids.has(bd.batch_id));
+  const despByLote={}; despachos.forEach(d=>{ if(d.lote_pt_id) despByLote[d.lote_pt_id]=(despByLote[d.lote_pt_id]||0)+(Number(d.cantidad)||0); });
+  const despF=despachos.filter(d=> inRango(d.fecha) && (!INF_PROD || (ptById[d.lote_pt_id]||{}).producto_id===INF_PROD));
   function tile(label,val,sub,color){ return el('div',{style:'flex:1;min-width:150px;background:#f6faf6;border:1px solid #dde7dd;border-radius:12px;padding:14px'},
     el('div',{style:'font-size:12px;color:#5a6b5a'},label), el('div',{style:'font-size:23px;font-weight:700;color:'+(color||'#1f3d1f')},val), el('div',{style:'font-size:11px;color:#88997f;margin-top:2px'},sub||'')); }
+  // contenedor imprimible + botón
+  const cont=el('div');
+  if(INF_SUB!=='fichas'){
+    const titMap={resumen:'Resumen',stock:'Stock disponible',ventas:'Ventas y despachos',prod:'Ranking de producción',mp:'Materia prima'};
+    p.appendChild(el('button',{class:'btn sec sm',style:'margin:2px 0 4px',onclick:()=>imprimirFicha('Informe — '+(titMap[INF_SUB]||''),
+      '<div class="hd"><div><h1>Informe — '+(titMap[INF_SUB]||'')+'</h1><div class="muted">LYO Patagonia SpA · Wild Snout</div></div><div class="muted" style="text-align:right">Emitido: '+hoyISO()+'</div></div>'+cont.innerHTML)},'🖨 Imprimir / PDF'));
+  }
+  p.appendChild(cont);
 
+  // ======== RESUMEN ========
   if(INF_SUB==='resumen'){
-    const kgMP=cerrados.reduce((s,b)=>s+(Number(b.consumo_mp)||0),0);
     const kgPT=cerrados.reduce((s,b)=>s+(Number(b.peso_seco)||0),0);
-    const bolsas=ptF.reduce((s,x)=>s+(Number(x.bolsas)||0),0), cajas=ptF.reduce((s,x)=>s+(Number(x.cajas)||0),0);
+    const merma=cerrados.reduce((s,b)=>s+(Number(b.merma)||0),0);
     const rends=cerrados.map(b=>Number(b.rendimiento)).filter(x=>x>0); const rendProm=rends.length?rends.reduce((a,b)=>a+b,0)/rends.length:0;
-    const humsv=cerrados.map(b=>Number(b.humedad)).filter(x=>!isNaN(x)&&x>0); const humProm=humsv.length?humsv.reduce((a,b)=>a+b,0)/humsv.length:0;
+    const dispLib=ptF.filter(pt=>pt.estado==='liberado').reduce((s,pt)=>s+Math.max(0,bolsasReales(pt)-(despByLote[pt.id]||0)),0);
+    const dispCua=ptF.filter(pt=>pt.estado!=='liberado'&&pt.estado!=='en_proceso').reduce((s,pt)=>s+Math.max(0,bolsasReales(pt)-(despByLote[pt.id]||0)),0);
+    const ventasMontos=despF.map(montoDesp).filter(x=>x!=null); const ventas$=ventasMontos.reduce((a,b)=>a+b,0);
+    const ventasUn=despF.reduce((s,d)=>s+(Number(d.cantidad)||0),0);
     const tiles=el('div',{style:'display:flex;flex-wrap:wrap;gap:12px;margin:4px 0 8px'});
-    tiles.appendChild(tile('Batches', String(bF.length), cerrados.length+' terminados · '+enProc.length+' en proceso'));
-    tiles.appendChild(tile('MP procesada', fmtKg(kgMP)+' kg', 'entró a liofilizar'));
-    tiles.appendChild(tile('Producto seco', fmtKg(kgPT)+' kg', 'producto terminado'));
-    tiles.appendChild(tile('Bolsas', bolsas.toLocaleString('es-CL'), cajas.toLocaleString('es-CL')+' cajas'));
+    tiles.appendChild(tile('Producto seco', fmtKg(kgPT)+' kg', bF.length+' batches'));
+    tiles.appendChild(tile('Stock para vender', num(dispLib)+' bolsas', 'liberado · '+num(dispCua)+' en cuarentena'));
+    tiles.appendChild(tile('Ventas del período', ventasMontos.length?money(ventas$):num(ventasUn)+' bolsas', ventasMontos.length?(num(ventasUn)+' bolsas'):'registra precio para ver $'));
     tiles.appendChild(tile('Rendimiento prom.', rendProm.toFixed(1)+'%', rends.length+' batches'));
-    tiles.appendChild(tile('Humedad prom.', humsv.length?humProm.toFixed(1)+'%':'s/d', humsv.length?(humsv.length+' medidas'):'pendiente de medir', humsv.length?'#1f3d1f':'#b26a00'));
-    p.appendChild(tiles);
-    // stock MP
-    const porMP={}; lotes.forEach(l=>{ const k=l.materia_prima_id; (porMP[k]=porMP[k]||{rest:0,recib:0,lotes:0}); porMP[k].rest+=Number(l.cantidad_restante)||0; porMP[k].recib+=Number(l.cantidad_kg)||0; porMP[k].lotes++; });
-    const filasMP=Object.keys(porMP).map(k=>{ const d=porMP[k]; const m=mpById[k]||{}; return [ m.nombre||'—', d.lotes, fmtKg(d.recib)+' kg', fmtKg(d.rest)+' kg' ]; });
-    p.appendChild(tablaInf('Stock de materia prima (restante)', ['Materia prima','Lotes','Recibido','Disponible'], filasMP));
+    tiles.appendChild(tile('Merma total', fmtKg(merma)+' kg', 'descartes de proceso/envasado'));
+    cont.appendChild(tiles);
+    // Alertas
+    const alertas=[];
+    lotes.forEach(l=>{ if(l.vencimiento && (Number(l.cantidad_restante)||0)>0.001){ const dias=(new Date(l.vencimiento)-new Date())/864e5; if(dias<30) alertas.push('MP por vencer: '+(mpById[l.materia_prima_id]||{}).nombre+' lote '+(l.lote_proveedor||'s/l')+' vence '+l.vencimiento); } });
+    const enCuar=pts.filter(pt=>pt.estado!=='liberado'&&pt.estado!=='en_proceso'); if(enCuar.length) alertas.push(enCuar.length+' lote(s) de producto terminado en cuarentena esperando liberación de Calidad.');
+    const conStock={}; ptF.forEach(pt=>{ if(pt.estado==='liberado' && Math.max(0,bolsasReales(pt)-(despByLote[pt.id]||0))>0) conStock[pt.producto_id]=1; });
+    const sinStock=prods.filter(pr=>!conStock[pr.id]); if(sinStock.length) alertas.push('Sin stock liberado para vender: '+sinStock.map(x=>x.codigo).join(', '));
+    const ab=el('div',{style:'margin-top:16px'}); ab.appendChild(el('h3',{style:'margin:0 0 8px'},'Alertas'));
+    if(!alertas.length) ab.appendChild(el('p',{class:'hint'},'Sin alertas. Todo en orden. ✓'));
+    else alertas.forEach(a=>ab.appendChild(el('div',{style:'background:#fdf6ec;border:1px solid #f0e2cf;border-radius:8px;padding:8px 11px;margin:5px 0;font-size:13px;color:#8a5a16'},'⚠ '+a)));
+    cont.appendChild(ab);
   }
 
-  if(INF_SUB==='producto'){
+  // ======== STOCK DISPONIBLE ========
+  if(INF_SUB==='stock'){
+    const bar=el('div',{class:'rowbtns',style:'margin:2px 0'});
+    if(canDespachar&&canDespachar()) bar.appendChild(el('button',{class:'btn accent sm',onclick:()=>formDespacho(()=>{INF_SUB='stock';viewInformes();})},'+ Registrar factura / guía de despacho'));
+    p.insertBefore(bar, cont);
+    cont.appendChild(el('p',{class:'hint'},'Bolsas REALES disponibles (usa el envasado confirmado; si un lote aún no se confirma, va el estimado por peso). Disponible = producido − despachado. Solo se vende lo liberado.'));
+    const porProdPT={};
+    ptF.forEach(pt=>{ const k=pt.producto_id; (porProdPT[k]=porProdPT[k]||{prod:0,desp:0,liber:0,cuar:0,lotes:0,estim:false});
+      const prodB=bolsasReales(pt), desp=despByLote[pt.id]||0, disp=Math.max(0,prodB-desp);
+      porProdPT[k].prod+=prodB; porProdPT[k].desp+=desp; porProdPT[k].lotes++; if(!esReal(pt)&&prodB>0)porProdPT[k].estim=true;
+      if(pt.estado==='liberado') porProdPT[k].liber+=disp; else if(pt.estado!=='en_proceso') porProdPT[k].cuar+=disp; });
+    const filasR=Object.keys(porProdPT).sort((a,b)=>(porProdPT[b].liber+porProdPT[b].cuar)-(porProdPT[a].liber+porProdPT[a].cuar)).map(k=>{ const d=porProdPT[k];
+      return [ prodLabel(k), d.lotes, num(d.prod), num(d.desp), num(d.liber), num(d.cuar), Math.round((d.liber)/24)+' cajas', d.estim?'Estimado':'Real' ]; });
+    cont.appendChild(tablaInf('Stock disponible por producto (bolsas)', ['Producto','Lotes','Producidas','Despachadas','Disp. liberadas','Disp. cuarentena','Cajas vend.','Dato'], filasR, ['left','center','right','right','right','right','right','center']));
+    const filasL=ptF.slice().sort((a,b)=>String(b.fecha_elab||'').localeCompare(String(a.fecha_elab||''))).map(pt=>{
+      const prodB=bolsasReales(pt), desp=despByLote[pt.id]||0, disp=Math.max(0,prodB-desp);
+      return [ pt.codigo_lote||'—', prodById[pt.producto_id]?prodById[pt.producto_id].codigo:'—', pt.fecha_venc||'—',
+        num(prodB), num(desp), num(disp), esReal(pt)?'Real ✓':'Estimado', estadoPill?estadoPill(pt.estado):(pt.estado||'—') ]; });
+    cont.appendChild(tablaInf('Detalle por lote', ['Lote','Producto','Vence','Producidas','Despachadas','Disponibles','Dato','Estado'], filasL, ['left','left','left','right','right','right','center','center']));
+  }
+
+  // ======== VENTAS Y DESPACHOS ========
+  if(INF_SUB==='ventas'){
+    const bar=el('div',{class:'rowbtns',style:'margin:2px 0'});
+    if(canDespachar&&canDespachar()) bar.appendChild(el('button',{class:'btn accent sm',onclick:()=>formDespacho(()=>{INF_SUB='ventas';viewInformes();})},'+ Registrar factura / guía de despacho'));
+    p.insertBefore(bar, cont);
+    const hayMontos=despF.some(d=>montoDesp(d)!=null);
+    if(!hayMontos) cont.appendChild(el('div',{style:'background:#fdf6ec;border:1px solid #f0e2cf;border-radius:8px;padding:9px 12px;margin:4px 0 8px;font-size:12.5px;color:#8a5a16'},'Para ver los montos en $ hay que guardar el precio en cada despacho (requiere un ajuste chico de base de datos). Por ahora se muestran las cantidades.'));
+    // totales por cliente
+    const porCli={}; despF.forEach(d=>{ const c=d.cliente||'—'; (porCli[c]=porCli[c]||{un:0,monto:0,hayM:false,n:0}); porCli[c].un+=Number(d.cantidad)||0; const m=montoDesp(d); if(m!=null){porCli[c].monto+=m;porCli[c].hayM=true;} porCli[c].n++; });
+    const filasC=Object.keys(porCli).sort((a,b)=>porCli[b].un-porCli[a].un).map(c=>[ c, porCli[c].n, num(porCli[c].un)+' un', porCli[c].hayM?money(porCli[c].monto):'—' ]);
+    cont.appendChild(tablaInf('Ventas por cliente', ['Cliente','Documentos','Cantidad','Monto'], filasC, ['left','center','right','right']));
+    const totUn=despF.reduce((s,d)=>s+(Number(d.cantidad)||0),0);
+    const totM=despF.map(montoDesp).filter(x=>x!=null).reduce((a,b)=>a+b,0);
+    cont.appendChild(el('div',{style:'margin:10px 0;font-weight:700;color:#1f4a37'},'Acumulado del período: '+num(totUn)+' unidades'+(totM?(' · '+money(totM)):'')));
+    // detalle despachos
+    const dOrd=despF.slice().sort((a,b)=>String(b.fecha||'').localeCompare(String(a.fecha||'')));
+    const filasD=dOrd.map(d=>{ const pt=ptById[d.lote_pt_id]||{}; const m=montoDesp(d);
+      return [ d.fecha||'—', d.cliente||'—', (prodById[pt.producto_id]||{}).codigo||'—', pt.codigo_lote||'—', num(d.cantidad)+' un', d.precio_unitario!=null?money(d.precio_unitario):'—', m!=null?money(m):'—', d.documento||'—' ]; });
+    cont.appendChild(tablaInf('Detalle de despachos', ['Fecha','Cliente','Producto','Lote','Cantidad','P. unit.','Monto','Documento'], filasD, ['left','left','left','left','right','right','right','left']));
+  }
+
+  // ======== RANKING PRODUCCIÓN ========
+  if(INF_SUB==='prod'){
     const porProd={};
-    cerrados.forEach(b=>{ const k=b.producto_id; (porProd[k]=porProd[k]||{n:0,ent:0,seco:0,bolsas:0,cajas:0,rends:[]});
-      porProd[k].n++; porProd[k].ent+=Number(b.consumo_mp)||0; porProd[k].seco+=Number(b.peso_seco)||0; if(b.rendimiento)porProd[k].rends.push(Number(b.rendimiento)); });
-    ptF.forEach(pt=>{ const k=pt.producto_id; if(porProd[k]){ porProd[k].bolsas+=Number(pt.bolsas)||0; porProd[k].cajas+=Number(pt.cajas)||0; } });
+    cerrados.forEach(b=>{ const k=b.producto_id; (porProd[k]=porProd[k]||{n:0,ent:0,seco:0,merma:0,bolsas:0,cajas:0,rends:[]});
+      porProd[k].n++; porProd[k].ent+=Number(b.consumo_mp)||0; porProd[k].seco+=Number(b.peso_seco)||0; porProd[k].merma+=Number(b.merma)||0; if(b.rendimiento)porProd[k].rends.push(Number(b.rendimiento)); });
+    ptF.forEach(pt=>{ const k=pt.producto_id; if(porProd[k]){ porProd[k].bolsas+=bolsasReales(pt); porProd[k].cajas+=Number(pt.cajas)||0; } });
     const keys=Object.keys(porProd).sort((a,b)=>porProd[b].seco-porProd[a].seco);
-    const filas=keys.map(k=>{ const d=porProd[k]; const rp=d.rends.length?(d.rends.reduce((a,b)=>a+b,0)/d.rends.length):0;
-      return [ prodLabel(k), d.n, fmtKg(d.ent)+' kg', fmtKg(d.seco)+' kg', rp.toFixed(1)+'%', d.bolsas.toLocaleString('es-CL'), d.cajas ]; });
-    p.appendChild(tablaInf('Producción por producto', ['Producto','Batches','MP entrada','Seco','Rend.','Bolsas','Cajas'], filas));
+    const filas=keys.map((k,i)=>{ const d=porProd[k]; const rp=d.rends.length?(d.rends.reduce((a,b)=>a+b,0)/d.rends.length):0;
+      return [ (i+1), prodLabel(k), d.n, fmtKg(d.ent)+' kg', fmtKg(d.seco)+' kg', rp.toFixed(1)+'%', num(d.bolsas), d.cajas, d.merma?fmtKg(d.merma)+' kg':'—' ]; });
+    cont.appendChild(tablaInf('Ranking de producción (por kg seco)', ['#','Producto','Batches','MP entrada','Seco','Rend.','Bolsas','Cajas','Merma'], filas, ['center','left','center','right','right','right','right','center','right']));
     if(keys.length){ const maxSeco=Math.max(...keys.map(k=>porProd[k].seco))||1;
       const g=el('div',{style:'margin-top:18px'}); g.appendChild(el('h3',{style:'margin:0 0 8px'},'Kg secos por producto'));
       keys.forEach(k=>{ const d=porProd[k]; const row=el('div',{style:'display:flex;align-items:center;gap:8px;margin:4px 0'});
-        row.appendChild(el('div',{style:'width:160px;font-size:12px;color:#444;overflow:hidden;text-overflow:ellipsis;white-space:nowrap'},prodLabel(k)));
+        row.appendChild(el('div',{style:'width:170px;font-size:12px;color:#444;overflow:hidden;text-overflow:ellipsis;white-space:nowrap'},prodLabel(k)));
         const bw=el('div',{style:'flex:1;background:#eef3ee;border-radius:6px;height:18px;overflow:hidden'});
         bw.appendChild(el('div',{style:'height:100%;width:'+Math.round(d.seco/maxSeco*100)+'%;background:#4a7c59;border-radius:6px'})); row.appendChild(bw);
         row.appendChild(el('div',{style:'width:72px;text-align:right;font-size:12px;font-weight:600'},fmtKg(d.seco)+' kg')); g.appendChild(row); });
-      p.appendChild(g); }
-  }
-
-  if(INF_SUB==='operario'){
+      cont.appendChild(g); }
+    // por operario
     const porOp={};
     bdF.forEach(bd=>{ const u=bd.usuario||'—'; (porOp[u]=porOp[u]||{band:0,kg:0,batches:new Set()}); porOp[u].band++; porOp[u].kg+=Number(bd.kg)||0; porOp[u].batches.add(bd.batch_id); });
-    const filas=Object.keys(porOp).sort((a,b)=>porOp[b].kg-porOp[a].kg).map(u=>{ const d=porOp[u];
-      return [ u, d.batches.size, d.band, fmtKg3(d.kg)+' kg', fmtKg3(d.kg/(d.band||1))+' kg' ]; });
-    p.appendChild(el('p',{class:'hint'},'Bandejas cargadas por cada operario (según las hojas de producción). Mide el aporte de cada persona.'));
-    p.appendChild(tablaInf('Producción por operario', ['Operario','Batches','Bandejas','Kg cargados','Prom./bandeja'], filas));
+    const filasOp=Object.keys(porOp).sort((a,b)=>porOp[b].kg-porOp[a].kg).map(u=>{ const d=porOp[u]; return [ u, d.batches.size, d.band, fmtKg3(d.kg)+' kg' ]; });
+    if(filasOp.length) cont.appendChild(tablaInf('Producción por operario (bandejas cargadas)', ['Operario','Batches','Bandejas','Kg cargados'], filasOp, ['left','center','center','right']));
   }
 
-  if(INF_SUB==='stockpt'){
-    // despachado por lote (bolsas)
-    const despByLote={}; despachos.forEach(d=>{ if(d.lote_pt_id) despByLote[d.lote_pt_id]=(despByLote[d.lote_pt_id]||0)+(Number(d.cantidad)||0); });
-    const bar=el('div',{class:'rowbtns',style:'margin:4px 0 2px'});
-    if(canDespachar&&canDespachar()) bar.appendChild(el('button',{class:'btn accent sm',onclick:()=>formDespacho(()=>{INF_SUB='stockpt';viewInformes();})},'+ Registrar factura / guía de despacho'));
-    p.appendChild(bar);
-    p.appendChild(el('p',{class:'hint'},'El stock se descuenta solo con cada factura/guía registrada. "Disponible" = producido − despachado. Solo se despacha producto liberado.'));
-    // por producto
-    const porProdPT={};
-    ptF.forEach(pt=>{ const k=pt.producto_id; (porProdPT[k]=porProdPT[k]||{prod:0,desp:0,disp:0,kg:0,lotes:0,liberadas:0,cuarentena:0});
-      const prodB=Number(pt.bolsas)||0, desp=despByLote[pt.id]||0, disp=Math.max(0,prodB-desp);
-      porProdPT[k].prod+=prodB; porProdPT[k].desp+=desp; porProdPT[k].disp+=disp; porProdPT[k].kg+=Number(pt.kg)||0; porProdPT[k].lotes++;
-      if(pt.estado==='liberado') porProdPT[k].liberadas+=disp; else porProdPT[k].cuarentena+=disp; });
-    const filasR=Object.keys(porProdPT).sort((a,b)=>porProdPT[b].disp-porProdPT[a].disp).map(k=>{ const d=porProdPT[k];
-      return [ prodLabel(k), d.lotes, d.prod.toLocaleString('es-CL'), d.desp.toLocaleString('es-CL'), d.disp.toLocaleString('es-CL'), d.liberadas.toLocaleString('es-CL'), d.cuarentena.toLocaleString('es-CL') ]; });
-    p.appendChild(tablaInf('Stock de producto terminado por producto (en bolsas)', ['Producto','Lotes','Producidas','Despachadas','Disponibles','Disp. liberadas','Disp. cuarentena'], filasR));
-    // detalle por lote PT
-    const filasL=ptF.slice().sort((a,b)=>String(b.fecha_elab||'').localeCompare(String(a.fecha_elab||''))).map(pt=>{
-      const prodB=Number(pt.bolsas)||0, desp=despByLote[pt.id]||0, disp=Math.max(0,prodB-desp);
-      return [ pt.codigo_lote||'—', prodById[pt.producto_id]?prodById[pt.producto_id].codigo:'—', pt.fecha_venc||'—',
-        prodB.toLocaleString('es-CL'), desp.toLocaleString('es-CL'), disp.toLocaleString('es-CL'), estadoPill?estadoPill(pt.estado):(pt.estado||'—') ]; });
-    p.appendChild(tablaInf('Detalle por lote de producto terminado', ['Lote','Producto','Vence','Producidas','Despachadas','Disponibles','Estado'], filasL, ['left','left','left','right','right','right','center']));
-    // últimos despachos
-    const dOrd=despachos.slice().sort((a,b)=>String(b.fecha||'').localeCompare(String(a.fecha||''))).slice(0,20);
-    const ptById2={}; pts.forEach(x=>ptById2[x.id]=x);
-    const filasD=dOrd.map(d=>{ const pt=ptById2[d.lote_pt_id]||{}; return [ d.fecha||'—', d.cliente||'—', pt.codigo_lote||'—', (Number(d.cantidad)||0).toLocaleString('es-CL')+' bolsas', d.documento||'—', d.destino||'—' ]; });
-    p.appendChild(tablaInf('Últimos despachos registrados', ['Fecha','Cliente','Lote','Cantidad','Documento','Destino'], filasD, ['left','left','left','right','left','left']));
+  // ======== MATERIA PRIMA ========
+  if(INF_SUB==='mp'){
+    cont.appendChild(el('p',{class:'hint'},'Materia prima restante por lote, orden FEFO (vence primero → arriba). En rojo lo que vence en menos de 30 días.'));
+    const porMP={}; lotes.forEach(l=>{ const k=l.materia_prima_id; (porMP[k]=porMP[k]||{rest:0,recib:0,lotes:0}); porMP[k].rest+=Number(l.cantidad_restante)||0; porMP[k].recib+=Number(l.cantidad_kg)||0; porMP[k].lotes++; });
+    const filasMP=Object.keys(porMP).sort((a,b)=>porMP[b].rest-porMP[a].rest).map(k=>{ const d=porMP[k]; const m=mpById[k]||{}; return [ m.nombre||'—', d.lotes, fmtKg(d.recib)+' kg', fmtKg(d.rest)+' kg' ]; });
+    cont.appendChild(tablaInf('Resumen por materia prima', ['Materia prima','Lotes','Recibido','Disponible'], filasMP, ['left','center','right','right']));
+    const lotesOrd=lotes.slice().filter(l=>(Number(l.cantidad_restante)||0)>0.001).sort((a,b)=>String(a.vencimiento||'9999').localeCompare(String(b.vencimiento||'9999')));
+    const filasL=lotesOrd.map(l=>{ const m=mpById[l.materia_prima_id]||{}; const soon=l.vencimiento && (new Date(l.vencimiento)-new Date())/864e5<30;
+      const venc= soon? el('span',{style:'color:#c0392b;font-weight:700'}, l.vencimiento||'—') : (l.vencimiento||'—');
+      return [ m.nombre||'—', l.lote_proveedor||'—', fmtKg(l.cantidad_restante)+' kg', venc, l.fecha_recepcion||'—' ]; });
+    cont.appendChild(tablaInf('Lotes de MP en stock (FEFO)', ['Materia prima','Lote','Disponible','Vence','Recibido'], filasL, ['left','left','right','left','left']));
   }
 
+  // ======== FICHAS ========
   if(INF_SUB==='fichas'){
     p.appendChild(fb);
     p.appendChild(el('p',{class:'hint'},'Ficha completa de cada lote (origen, proceso, rendimiento, humedad, producto terminado). Ábrela e imprime a PDF para auditoría.'));
