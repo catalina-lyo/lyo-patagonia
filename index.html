@@ -145,6 +145,8 @@
   .chk-fotorow{display:flex;align-items:center;gap:8px;margin-top:6px;flex-wrap:wrap}
   .chk-foto{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
   .chk-foto img{max-height:54px;border-radius:6px;border:1px solid var(--line)}
+  .liofil-etapa{display:flex;gap:8px;align-items:center;margin-bottom:6px}
+  .liofil-head{display:flex;gap:8px;font-size:11px;color:var(--muted);font-weight:700;margin-bottom:2px}
 
   /* ---- Etiqueta imprimible ---- */
   .label{border:1px solid #000;border-radius:6px;padding:12px 14px;background:#fff;color:#111;
@@ -813,6 +815,7 @@ async function viewProduccion(){
       const cargado=enProc?(sumB[b.id]||0):b.peso_total;
       const acc=el('div',{class:'rowbtns',style:'margin:0'});
       acc.appendChild(el('button',{class:'link',onclick:()=>verBatchBandejas(b)},'Ver bandejas'));
+      if(canOperate()) acc.appendChild(el('button',{class:'link',style:b.liofilizacion?'':'color:#2a6ebb',onclick:()=>formLiofilizacion(b)}, b.liofilizacion?'❄ Liofilización':'❄ + Liofilización'));
       if(enProc){
         acc.appendChild(el('button',{class:'link',onclick:()=>formAgregarBandeja(b)},'+ Bandeja'));
         acc.appendChild(el('button',{class:'link',onclick:()=>formCerrarBatch(b)},'Cerrar'));
@@ -1043,6 +1046,7 @@ async function refrescarMisBandejas(prodId, box){
     box.appendChild(el('div',{class:'hint'},'Tus bandejas cargadas: '+mias.length));
     if(mias.length){ const ul=el('div',{style:'display:flex;gap:8px;flex-wrap:wrap;margin-top:6px'});
       mias.forEach(x=>ul.appendChild(el('span',{class:'pill on'},'#'+x.n_bandeja+' · '+fmtKg3(x.kg)+' kg'))); box.appendChild(ul); }
+    box.appendChild(el('button',{class:'btn sec',style:'margin-top:12px',onclick:()=>formLiofilizacion(batch)}, batch.liofilizacion?'❄ Ver / editar liofilización':'❄ Registrar liofilización (temperaturas y tiempos)'));
     box.appendChild(el('div',{class:'hint',style:'margin-top:14px'},'Cuando el batch salga del liofilizador, anota los kg que salieron:'));
     box.appendChild(el('button',{class:'btn sec',style:'margin-top:6px',onclick:()=>formCerrarBatchOperario(batch)},'Registrar kg que salieron (cierre del batch)'));
   } else {
@@ -1170,6 +1174,68 @@ async function cargarBandejaOperario(sel){
   formAgregarBandeja(batch);
 }
 /* ---- Detalle de bandejas de un batch (jefatura ve y edita todo) ---- */
+async function formLiofilizacion(b){
+  const L = b.liofilizacion || {};
+  const etapasInit = (L.etapas && L.etapas.length) ? L.etapas : [
+    {nombre:'Congelación', temp:'', horas:''},
+    {nombre:'Secado primario (sublimación)', temp:'', horas:''},
+    {nombre:'Secado secundario (desorción)', temp:'', horas:''}
+  ];
+  const ingreso=el('input',{class:'field',type:'datetime-local'}); if(L.ingreso) ingreso.value=L.ingreso;
+  const salida=el('input',{class:'field',type:'datetime-local'}); if(L.salida) salida.value=L.salida;
+  const tiempoLbl=el('div',{class:'hint',style:'font-weight:700;color:var(--brand-d);margin:4px 0 8px'});
+  function calcTiempo(){
+    if(ingreso.value && salida.value){
+      const h=(new Date(salida.value)-new Date(ingreso.value))/3600000;
+      if(h>0){ const dd=Math.floor(h/24), hh=Math.round((h-dd*24)*10)/10;
+        tiempoLbl.textContent='Tiempo total: '+h.toFixed(1)+' h'+(dd>0?('  ('+dd+' d '+hh+' h)'):''); }
+      else tiempoLbl.textContent='⚠ La salida debe ser posterior al ingreso.';
+    } else tiempoLbl.textContent='Tiempo total: — (ingresa fecha/hora de entrada y de salida)';
+  }
+  ingreso.addEventListener('input',calcTiempo); salida.addEventListener('input',calcTiempo);
+  const etapasBox=el('div'); const etapas=[];
+  function addEtapa(d){
+    d=d||{};
+    const nombreEl=el('input',{class:'field',placeholder:'Etapa'}); nombreEl.value=d.nombre||'';
+    const tempEl=el('input',{class:'field',type:'number',step:'0.1',placeholder:'°C'}); if(d.temp!=null&&d.temp!=='') tempEl.value=d.temp;
+    const horasEl=el('input',{class:'field',type:'number',step:'0.1',placeholder:'horas'}); if(d.horas!=null&&d.horas!=='') horasEl.value=d.horas;
+    const row=el('div',{class:'liofil-etapa'});
+    const rm=el('button',{type:'button',class:'link',style:'color:#b00',onclick:()=>{ const i=etapas.findIndex(x=>x.row===row); if(i>=0)etapas.splice(i,1); row.remove(); }},'×');
+    row.appendChild(el('div',{style:'flex:2'},nombreEl));
+    row.appendChild(el('div',{style:'flex:1'},tempEl));
+    row.appendChild(el('div',{style:'flex:1'},horasEl));
+    row.appendChild(rm);
+    etapas.push({nombreEl,tempEl,horasEl,row}); etapasBox.appendChild(row);
+  }
+  etapasInit.forEach(addEtapa);
+  const addBtn=el('button',{type:'button',class:'btn sec sm',onclick:()=>addEtapa({})},'+ Etapa');
+  const obs=el('textarea',{class:'field',rows:'2'}); if(L.obs) obs.value=L.obs;
+  calcTiempo();
+  const body=el('div',{},
+    el('div',{class:'trace-h'},'Liofilización · '+b.codigo),
+    row2(lab('Entra a la liofilizadora (fecha y hora)',ingreso), lab('Sale de la liofilizadora (fecha y hora)',salida)),
+    tiempoLbl,
+    el('div',{class:'trace-h'},'Temperaturas por etapa'),
+    el('div',{class:'liofil-head'}, el('div',{style:'flex:2'},'Etapa'), el('div',{style:'flex:1'},'Temp (°C)'), el('div',{style:'flex:1'},'Horas'), el('div',{style:'width:18px'},'')),
+    etapasBox, el('div',{style:'margin-top:4px'}, addBtn),
+    lab('Observaciones del ciclo',obs));
+  openCustomModal('Liofilización — '+b.codigo, body, async ()=>{
+    const et=etapas.map(e=>({nombre:e.nombreEl.value.trim(), temp:e.tempEl.value!==''?Number(e.tempEl.value):null, horas:e.horasEl.value!==''?Number(e.horasEl.value):null}))
+      .filter(e=>e.nombre||e.temp!=null||e.horas!=null);
+    let horasTot=null;
+    if(ingreso.value && salida.value){ const d=(new Date(salida.value)-new Date(ingreso.value))/3600000; if(d>0) horasTot=Math.round(d*100)/100; }
+    const data={ingreso:ingreso.value||null, salida:salida.value||null, horas_total:horasTot, etapas:et,
+      obs:obs.value.trim()||null, registrado_por:USER.nombre, registrado_at:new Date().toISOString()};
+    let up=await dbUpdate('batches',b.id,{liofilizacion:data});
+    if(up.error && /liofil|column|columna/i.test(up.error.message||'')){ toast('Falta la columna "liofilizacion": corre el SQL que te pasé.'); return false; }
+    if(up.error){ toast('Error: '+up.error.message); return false; }
+    b.liofilizacion=data;
+    await bitacora('liofilizacion','batches',b.codigo,{horas:horasTot,etapas:et.length});
+    toast('Liofilización guardada ✅');
+    if(typeof viewProduccion==='function' && USER.rol!=='operario') viewProduccion();
+    return true;
+  });
+}
 async function verBatchBandejas(b){
   const admin = USER.rol==='admin';
   const {data:bdRaw}=await dbList('bandejas',{filtros:{batch_id:b.id},ordenCol:'n_bandeja'});
@@ -1200,6 +1266,14 @@ async function verBatchBandejas(b){
   if(!bd.length) tbody.appendChild(el('tr',{},el('td',{style:tdS,colspan:String(admin?4:3)},'Sin bandejas cargadas aún.')));
   recalcTot();
   const body=el('div',{}); body.appendChild(totLine); body.appendChild(table);
+  if(b.liofilizacion){
+    const L=b.liofilizacion;
+    const fdt=s=>{ if(!s)return '—'; const d=new Date(s); return isNaN(d)?s:(d.toLocaleDateString('es-CL')+' '+d.toLocaleTimeString('es-CL',{hour:'2-digit',minute:'2-digit'})); };
+    const et=(L.etapas||[]).map(e=>esc(e.nombre||'')+(e.temp!=null?(': '+e.temp+' °C'):'')+(e.horas!=null?(' · '+e.horas+' h'):'')).join(' · ');
+    const lio=el('div',{style:'margin-top:12px;padding:10px 12px;border:1px solid #cfe0ef;background:#f2f8fd;border-radius:10px;font-size:12.5px'});
+    lio.innerHTML='<b>❄ Liofilización</b><br>Entra: '+fdt(L.ingreso)+' · Sale: '+fdt(L.salida)+(L.horas_total!=null?(' · <b>'+L.horas_total+' h</b>'):'')+(et?('<br>Etapas: '+et):'')+(L.obs?('<br>Obs: '+esc(L.obs)):'');
+    body.appendChild(lio);
+  }
   let obsNode=null;
   if(admin){ obsNode=el('textarea',{class:'field',rows:'2'}); obsNode.value=b.observaciones||'';
     body.appendChild(el('div',{style:'margin-top:10px'}, lab('Observaciones del batch',obsNode))); }
