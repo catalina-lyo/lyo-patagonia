@@ -356,7 +356,6 @@ const SECTIONS = [
     {id:'despachos', label:'Despachos', view:'despachos'},
   ]},
   {id:'calidad', label:'Calidad', children:[
-    {id:'liberacion', label:'Liberación', view:'liberacion'},
     {id:'calidad', label:'Registros', view:'calidad'},
     {id:'plagas', label:'Control de plagas', view:'plagas'},
   ]},
@@ -454,7 +453,7 @@ async function viewInicio(){
   }
   await tile('Lotes MP en stock', dbCount('lotes_mp',{cantidad_restante:{op:'gt',val:0.0001}, activo:true}));
   await tile('Batches producidos', dbCount('batches'));
-  await tile('PT en cuarentena', dbCount('lotes_pt',{estado:'cuarentena'}));
+  await tile('Lotes PT disponibles', dbCount('lotes_pt',{estado:'liberado'}));
   await tile('Materias primas', dbCount('materias_primas'));
   await tile('Productos', dbCount('productos'));
   await tile('Proveedores', dbCount('proveedores'));
@@ -771,6 +770,8 @@ async function viewProduccion(){
   if(error){ p.appendChild(el('p',{class:'empty'},'Error: '+error.message)); return; }
   const _pm=await mapById('productos');
   const _bd=(await dbList('bandejas',{limite:5000})).data||[];
+  const _ptAll=(await dbList('lotes_pt',{limite:5000})).data||[];
+  const ptByBatch={}; _ptAll.forEach(pt=>{ if(pt.batch_id && !ptByBatch[pt.batch_id]) ptByBatch[pt.batch_id]=pt; });
   const sumB={}, cntB={};
   _bd.forEach(x=>{ sumB[x.batch_id]=(sumB[x.batch_id]||0)+(Number(x.kg)||0); cntB[x.batch_id]=(cntB[x.batch_id]||0)+1; });
   (data||[]).forEach(b=> b.productos=_pm[b.producto_id]||null);
@@ -820,8 +821,9 @@ async function viewProduccion(){
         acc.appendChild(el('button',{class:'link',onclick:()=>formAgregarBandeja(b)},'+ Bandeja'));
         acc.appendChild(el('button',{class:'link',onclick:()=>formCerrarBatch(b)},'Cerrar'));
       }
-      if(b.estado==='cuarentena'){
-        acc.appendChild(el('button',{class:'link',onclick:()=>formConfirmarCajas(b)},'Confirmar cajas'));
+      const ptB=ptByBatch[b.id];
+      if(ptB && ptB.bolsas_confirmadas==null && canOperate()){
+        acc.appendChild(el('button',{class:'link',style:'color:#b26a00',onclick:()=>formConfirmarCajas(b,ptB)},'Confirmar cajas'));
       }
       if(b.estado!=='en_proceso' && canCalidad()){
         acc.appendChild(el('button',{class:'link',style:b.humedad!=null?'':'color:#b26a00',onclick:()=>formHumedad(b)}, b.humedad!=null?('Humedad '+Number(b.humedad).toFixed(1)+'%'):'+ Humedad'));
@@ -936,14 +938,14 @@ async function formCerrarBatch(b){
     const vmeses= mercado.value==='export'?(Number(prod.vida_util_export_m)||18):(Number(prod.vida_util_chile_m)||12);
     const venc=addMonthsISO(b.fecha,vmeses);
     const nBolsas=bolsas.value?Number(bolsas.value):0, cajas=uCaja?Math.floor(nBolsas/uCaja):0;
-    const up=await dbUpdate('batches',b.id,{peso_total:total,merma:m,consumo_mp:consumo,peso_seco:sc,rendimiento:rend,humedad:hum,estado:'cuarentena',observaciones:obs.value.trim()||null});
+    const up=await dbUpdate('batches',b.id,{peso_total:total,merma:m,consumo_mp:consumo,peso_seco:sc,rendimiento:rend,humedad:hum,estado:'liberado',observaciones:obs.value.trim()||null});
     if(up.error){toast('Error: '+up.error.message);return false;}
     if(loteRow) await dbUpdate('batch_lotes_mp',loteRow.id,{kg:consumo});
     if(loteMp) await dbUpdate('lotes_mp',loteMp.id,{cantidad_restante:Math.max(0,disp-consumo)});
     await dbInsert('lotes_pt',{producto_id:b.producto_id,batch_id:b.id,codigo_lote:b.codigo,
-      fecha_elab:b.fecha,fecha_venc:venc,mercado:mercado.value,bolsas:nBolsas,cajas,kg:sc,estado:'cuarentena'});
+      fecha_elab:b.fecha,fecha_venc:venc,mercado:mercado.value,bolsas:nBolsas,cajas,kg:sc,estado:'liberado',liberado_por:USER.nombre});
     await bitacora('cerrar_batch','batches',b.codigo,{total,consumo,rend,hum,bolsas:nBolsas});
-    toast('Batch '+b.codigo+' cerrado. Producto terminado en cuarentena.'); viewProduccion(); return true;
+    toast('Batch '+b.codigo+' cerrado. Producto terminado disponible.'); viewProduccion(); return true;
   });
 }
 
@@ -1000,12 +1002,12 @@ async function formBatchCompleto(){
     const venc=addMonthsISO(fecha.value,vmeses);
     const nBolsas=bolsas.value?Number(bolsas.value):0, cajas=uCaja?Math.floor(nBolsas/uCaja):0;
     const bRes=await dbInsert('batches',{codigo,fecha:fecha.value,producto_id:prodSel.value,operario:operario.value.trim()||null,
-      peso_total:total,merma:m,consumo_mp:consumo,peso_seco:sc,rendimiento:rend,humedad:hum,estado:'cuarentena',observaciones:obs.value.trim()||null});
+      peso_total:total,merma:m,consumo_mp:consumo,peso_seco:sc,rendimiento:rend,humedad:hum,estado:'liberado',observaciones:obs.value.trim()||null});
     if(bRes.error){toast('Error: '+bRes.error.message);return false;}
     await dbInsert('batch_lotes_mp',{batch_id:bRes.data.id,lote_mp_id:loteSel.value,kg:consumo});
     await dbUpdate('lotes_mp',loteSel.value,{cantidad_restante:Math.max(0,disp-consumo)});
     await dbInsert('lotes_pt',{producto_id:prodSel.value,batch_id:bRes.data.id,codigo_lote:codigo,
-      fecha_elab:fecha.value,fecha_venc:venc,mercado:mercado.value,bolsas:nBolsas,cajas,kg:sc,estado:'cuarentena'});
+      fecha_elab:fecha.value,fecha_venc:venc,mercado:mercado.value,bolsas:nBolsas,cajas,kg:sc,estado:'liberado',liberado_por:USER.nombre});
     await bitacora('batch_historico','batches',codigo,{total,consumo,rend,hum,bolsas:nBolsas});
     toast('Batch '+codigo+' registrado.'); viewProduccion(); return true;
   });
@@ -1053,7 +1055,7 @@ async function refrescarMisBandejas(prodId, box){
     box.appendChild(el('p',{class:'hint'},'Aún no hay carga en proceso de este producto. Al cargar la primera bandeja se inicia.'));
   }
   // Batch que ya salió y está pendiente de confirmar las cajas encajadas
-  const {data:cb}=await dbList('batches',{filtros:{producto_id:prodId,estado:'cuarentena'},ordenCol:'fecha',ordenDir:'desc',limite:5});
+  const {data:cb}=await dbList('batches',{filtros:{producto_id:prodId,estado:'liberado'},ordenCol:'fecha',ordenDir:'desc',limite:5});
   for(const cbatch of (cb||[])){
     const {data:pt}=await dbList('lotes_pt',{filtros:{batch_id:cbatch.id}});
     const lp=(pt||[])[0];
@@ -1102,12 +1104,12 @@ async function formCerrarBatchOperario(batch){
     const vmeses= mercado.value==='export'?(Number(prod.vida_util_export_m)||18):(Number(prod.vida_util_chile_m)||12);
     const venc=addMonthsISO(batch.fecha,vmeses);
     const nBolsas=Math.floor(sc*1000/gramaje), cajas=uCaja?Math.floor(nBolsas/uCaja):0;
-    const up=await dbUpdate('batches',batch.id,{peso_total:total,merma:m,consumo_mp:consumo,peso_seco:sc,rendimiento:rend,humedad:hum,estado:'cuarentena'});
+    const up=await dbUpdate('batches',batch.id,{peso_total:total,merma:m,consumo_mp:consumo,peso_seco:sc,rendimiento:rend,humedad:hum,estado:'liberado'});
     if(up.error){ toast('Error: '+up.error.message); return false; }
     if(loteRow) await dbUpdate('batch_lotes_mp',loteRow.id,{kg:consumo});
     if(loteMp) await dbUpdate('lotes_mp',loteMp.id,{cantidad_restante:Math.max(0,disp-consumo)});
     await dbInsert('lotes_pt',{producto_id:batch.producto_id,batch_id:batch.id,codigo_lote:batch.codigo,
-      fecha_elab:batch.fecha,fecha_venc:venc,mercado:mercado.value,bolsas:nBolsas,cajas,kg:sc,estado:'cuarentena'});
+      fecha_elab:batch.fecha,fecha_venc:venc,mercado:mercado.value,bolsas:nBolsas,cajas,kg:sc,estado:'liberado',liberado_por:USER.nombre});
     await bitacora('cerrar_batch_op','batches',batch.codigo,{total,consumo,seco:sc,bolsas:nBolsas});
     toast('Registrado: '+nBolsas+' bolsas. Ahora falta confirmar las cajas encajadas.');
     viewProduccionOperario();
@@ -1314,7 +1316,7 @@ async function formEditarBatch(b){
   const operario=el('input',{class:'field'}); operario.value=b.operario||'';
   const obs=el('textarea',{class:'field',rows:'3'}); obs.value=b.observaciones||'';
   const estado=el('select',{class:'field'});
-  ['en_proceso','cuarentena','liberado','retenido','rechazado'].forEach(s=>{const o=el('option',{value:s},s); if(b.estado===s)o.selected=true; estado.appendChild(o);});
+  ['en_proceso','liberado','no_conforme'].forEach(s=>{const o=el('option',{value:s},s); if(b.estado===s)o.selected=true; estado.appendChild(o);});
   const body=el('div',{},
     el('div',{class:'hint'},'Batch '+esc(b.codigo)+' · '+(prod.nombre||'')),
     row2(lab('Fecha',fecha), lab('Operario',operario)),
@@ -1484,7 +1486,7 @@ async function viewInformes(){
     const ventasUn=despF.reduce((s,d)=>s+(Number(d.cantidad)||0),0);
     const tiles=el('div',{style:'display:flex;flex-wrap:wrap;gap:12px;margin:4px 0 8px'});
     tiles.appendChild(tile('Producto seco', fmtKg(kgPT)+' kg', bF.length+' batches'));
-    tiles.appendChild(tile('Stock para vender', num(dispLib)+' bolsas', 'liberado · '+num(dispCua)+' en cuarentena'));
+    tiles.appendChild(tile('Stock para vender', num(dispLib)+' bolsas', 'disponible para vender'));
     tiles.appendChild(tile('Ventas del período', ventasMontos.length?money(ventas$):num(ventasUn)+' bolsas', ventasMontos.length?(num(ventasUn)+' bolsas'):'registra precio para ver $'));
     tiles.appendChild(tile('Rendimiento prom.', rendProm.toFixed(1)+'%', rends.length+' batches'));
     tiles.appendChild(tile('Merma total', fmtKg(merma)+' kg', 'descartes de proceso/envasado'));
@@ -1492,7 +1494,6 @@ async function viewInformes(){
     // Alertas
     const alertas=[];
     lotes.forEach(l=>{ if(l.vencimiento && (Number(l.cantidad_restante)||0)>0.001){ const dias=(new Date(l.vencimiento)-new Date())/864e5; if(dias<30) alertas.push('MP por vencer: '+(mpById[l.materia_prima_id]||{}).nombre+' lote '+(l.lote_proveedor||'s/l')+' vence '+l.vencimiento); } });
-    const enCuar=pts.filter(pt=>pt.estado!=='liberado'&&pt.estado!=='en_proceso'); if(enCuar.length) alertas.push(enCuar.length+' lote(s) de producto terminado en cuarentena esperando liberación de Calidad.');
     const conStock={}; ptF.forEach(pt=>{ if(pt.estado==='liberado' && Math.max(0,bolsasReales(pt)-(despByLote[pt.id]||0))>0) conStock[pt.producto_id]=1; });
     const sinStock=prods.filter(pr=>!conStock[pr.id]); if(sinStock.length) alertas.push('Sin stock liberado para vender: '+sinStock.map(x=>x.codigo).join(', '));
     const ab=el('div',{style:'margin-top:16px'}); ab.appendChild(el('h3',{style:'margin:0 0 8px'},'Alertas'));
@@ -1512,9 +1513,9 @@ async function viewInformes(){
       const prodB=bolsasReales(pt), desp=despByLote[pt.id]||0, disp=Math.max(0,prodB-desp);
       porProdPT[k].prod+=prodB; porProdPT[k].desp+=desp; porProdPT[k].lotes++; if(!esReal(pt)&&prodB>0)porProdPT[k].estim=true;
       if(pt.estado==='liberado') porProdPT[k].liber+=disp; else if(pt.estado!=='en_proceso') porProdPT[k].cuar+=disp; });
-    const filasR=Object.keys(porProdPT).sort((a,b)=>(porProdPT[b].liber+porProdPT[b].cuar)-(porProdPT[a].liber+porProdPT[a].cuar)).map(k=>{ const d=porProdPT[k];
-      return [ prodLabel(k), d.lotes, num(d.prod), num(d.desp), num(d.liber), num(d.cuar), Math.round((d.liber)/24)+' cajas', d.estim?'Estimado':'Real' ]; });
-    cont.appendChild(tablaInf('Stock disponible por producto (bolsas)', ['Producto','Lotes','Producidas','Despachadas','Disp. liberadas','Disp. cuarentena','Cajas vend.','Dato'], filasR, ['left','center','right','right','right','right','right','center']));
+    const filasR=Object.keys(porProdPT).sort((a,b)=>(porProdPT[b].liber)-(porProdPT[a].liber)).map(k=>{ const d=porProdPT[k];
+      return [ prodLabel(k), d.lotes, num(d.prod), num(d.desp), num(d.liber), Math.round((d.liber)/24)+' cajas', d.estim?'Estimado':'Real' ]; });
+    cont.appendChild(tablaInf('Stock disponible por producto (bolsas)', ['Producto','Lotes','Producidas','Despachadas','Disponibles','Cajas vend.','Dato'], filasR, ['left','center','right','right','right','right','center']));
     const filasL=ptF.slice().sort((a,b)=>String(b.fecha_elab||'').localeCompare(String(a.fecha_elab||''))).map(pt=>{
       const prodB=bolsasReales(pt), desp=despByLote[pt.id]||0, disp=Math.max(0,prodB-desp);
       return [ pt.codigo_lote||'—', prodById[pt.producto_id]?prodById[pt.producto_id].codigo:'—', pt.fecha_venc||'—',
@@ -1814,7 +1815,7 @@ async function formDespacho(onDone){
   const despByLote={}; despR.forEach(d=>{ if(d.lote_pt_id) despByLote[d.lote_pt_id]=(despByLote[d.lote_pt_id]||0)+(Number(d.cantidad)||0); });
   const dispById={};
   const disponibles=lotesR.map(l=>{ const prodB=Number(l.bolsas)||0, desp=despByLote[l.id]||0, disp=Math.max(0,prodB-desp); dispById[l.id]=disp; l.productos=prodM[l.producto_id]||null; l._disp=disp; return l; }).filter(l=>l._disp>0);
-  if(!disponibles.length){ toast('No hay lotes liberados con stock disponible. Libera lotes en la pestaña Liberación.'); return; }
+  if(!disponibles.length){ toast('No hay lotes con stock disponible para despachar.'); return; }
   const opts='<option value="">Elige…</option>'+disponibles.map(l=>`<option value="${l.id}">${esc(l.codigo_lote)} · ${l.productos?esc(l.productos.codigo):''} · disp. ${l._disp} bolsas</option>`).join('');
   const f={
     cliente:inp('Cliente','cliente','','Ej. Petshop Ñuñoa'),
