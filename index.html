@@ -142,6 +142,9 @@
   .badge.crit{background:#f3e5e5;color:var(--danger)}
   .totbar{display:flex;gap:18px;flex-wrap:wrap;font-size:14px;margin:12px 0;font-weight:700;color:var(--brand-d)}
   .chk-obs{margin-top:8px;width:100%}
+  .chk-fotorow{display:flex;align-items:center;gap:8px;margin-top:6px;flex-wrap:wrap}
+  .chk-foto{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+  .chk-foto img{max-height:54px;border-radius:6px;border:1px solid var(--line)}
 
   /* ---- Etiqueta imprimible ---- */
   .label{border:1px solid #000;border-radius:6px;padding:12px 14px;background:#fff;color:#111;
@@ -272,6 +275,23 @@ async function dbInsert(tabla, obj){ const {data,error}=await sbrpc('api_insert'
 async function dbInsertMany(tabla, rows){ if(!rows||!rows.length) return {error:null}; const {error}=await sbrpc('api_insert_rows',{p_token:USER.token,p_tabla:tabla,p_rows:rows}); return {error}; }
 async function dbUpdate(tabla, id, obj){ const {data,error}=await sbrpc('api_update',{p_token:USER.token,p_tabla:tabla,p_id:id,p_data:obj}); return {data,error}; }
 async function dbDeleteEq(tabla, campo, valor){ const {error}=await sbrpc('api_delete',{p_token:USER.token,p_tabla:tabla,p_campo:campo,p_valor:valor}); return {error}; }
+// Comprime una imagen (File) a dataURL JPEG, lado máximo maxpx y calidad q (para guardar como evidencia)
+function fileToDataURL(file, maxpx, q){
+  return new Promise((resolve,reject)=>{
+    const img=new Image(); const url=URL.createObjectURL(file);
+    img.onload=()=>{
+      let w=img.width,h=img.height;
+      if(w>=h){ if(w>maxpx){ h=Math.round(h*maxpx/w); w=maxpx; } }
+      else { if(h>maxpx){ w=Math.round(w*maxpx/h); h=maxpx; } }
+      const cv=document.createElement('canvas'); cv.width=w; cv.height=h;
+      cv.getContext('2d').drawImage(img,0,0,w,h);
+      URL.revokeObjectURL(url);
+      try{ resolve(cv.toDataURL('image/jpeg', q||0.55)); }catch(e){ reject(e); }
+    };
+    img.onerror=()=>{ URL.revokeObjectURL(url); reject(new Error('No se pudo leer la imagen')); };
+    img.src=url;
+  });
+}
 async function dbCount(tabla, filtros={}){ const {data,error}=await sbrpc('api_count',{p_token:USER.token,p_tabla:tabla,p_filtros:filtros}); return {count: error?0:(data||0), error}; }
 async function mapById(tabla){ const {data}=await dbList(tabla,{limite:5000}); const m={}; (data||[]).forEach(r=>m[r.id]=r); return m; }
 
@@ -2164,7 +2184,7 @@ async function calChecklists(host){
       td(c.fecha||'—'), td(c.nombre||'—'), td(c.zona||'—'), td(c.sujeto||'—'), td(c.monitor||'—'),
       td(el('span',{class:'pill '+(nc>0?'off':'on')}, (c.total_cumplidos||0)+'/'+(c.total_items||0))),
       td(c.verificado_por||'—'),
-      td(el('button',{class:'link',onclick:()=>verChecklist(c.id)},'Ver'))));
+      td((()=>{ const acc=el('div',{class:'rowbtns',style:'margin:0'}); acc.appendChild(el('button',{class:'link',onclick:()=>verChecklist(c.id)},'Ver')); if(typeof canOperate==='function'&&canOperate()){ acc.appendChild(el('button',{class:'link',onclick:()=>editarChecklist(c.id)},'Editar')); } return acc; })())));
   });
 }
 async function pickPlantilla(){
@@ -2179,7 +2199,7 @@ async function pickPlantilla(){
   const ov=el('div',{class:'ov',onclick:e=>{if(e.target===ov)root.innerHTML='';}}, modal);
   root.innerHTML=''; root.appendChild(ov);
 }
-async function formHacerChecklist(pl, planRow){
+async function formHacerChecklist(pl, planRow, existing){
   const {data:items}=await dbList('checklist_items',{filtros:{plantilla_id:pl.id,activo:true},ordenCol:'orden'});
   if(!items||!items.length){toast('Esta plantilla no tiene puntos.');return;}
   const esHigiene=(pl.zona||'').toLowerCase().includes('personal');
@@ -2187,34 +2207,51 @@ async function formHacerChecklist(pl, planRow){
   // responsable sugerido desde la planificación semanal (hoy + esta plantilla)
   const {data:_plan}=await dbList('plan_semanal',{filtros:{fecha:hoyISO(),plantilla_id:pl.id}});
   const DEF_RESP=(_plan&&_plan[0]&&_plan[0].responsable)||USER.nombre;
+  // Modo edición: precargar datos de un checklist ya guardado
+  const ex = existing && existing.c ? existing.c : null;
+  const exResp = {}; if(existing&&existing.rs){ existing.rs.forEach(r=>{ exResp[r.item_id]=r; }); }
+  const exFotos = (ex && ex.fotos) ? ex.fotos : {items:{},generales:[]};
+  if(!exFotos.items) exFotos.items={}; if(!exFotos.generales) exFotos.generales=[];
+  const fotosItems = Object.assign({}, exFotos.items);
+  const fotosGen = (exFotos.generales||[]).slice();
   function userSelect(def){ const s=el('select',{class:'field chk-obs'});
     s.innerHTML='<option value="">— ¿quién lo hizo? —</option>'+USERS.map(n=>`<option ${n===def?'selected':''}>${esc(n)}</option>`).join(''); return s; }
-  const fecha=el('input',{class:'field',type:'date',value:hoyISO()});
-  const monitor=el('input',{class:'field',value:USER.nombre});
-  const verif=el('input',{class:'field'});
-  const sujeto=el('input',{class:'field',placeholder:'Nombre de la persona'});
-  const acciones=el('textarea',{class:'field',rows:'2'});
-  const obs=el('textarea',{class:'field',rows:'2'});
+  const fecha=el('input',{class:'field',type:'date',value: ex?ex.fecha:hoyISO()});
+  const monitor=el('input',{class:'field',value: ex?(ex.monitor||USER.nombre):USER.nombre});
+  const verif=el('input',{class:'field'}); if(ex&&ex.verificado_por) verif.value=ex.verificado_por;
+  const sujeto=el('input',{class:'field',placeholder:'Nombre de la persona'}); if(ex&&ex.sujeto) sujeto.value=ex.sujeto;
+  const acciones=el('textarea',{class:'field',rows:'2'}); if(ex&&ex.acciones_correctivas) acciones.value=ex.acciones_correctivas;
+  const obs=el('textarea',{class:'field',rows:'2'}); if(ex&&ex.observaciones) obs.value=ex.observaciones;
   const tot=el('div',{class:'totbar'});
   const state={}; const itemsBox=el('div');
   items.forEach(it=>{
-    state[it.id]={resultado:'cumple',obs:'',verif:'',responsable:DEF_RESP};
-    const bC=el('button',{},'Cumple'), bN=el('button',{},'No cumple'), bA=el('button',{},'N/A');
+    const prev=exResp[it.id];
+    state[it.id]={resultado: prev?(prev.resultado||'cumple'):'cumple', obs: prev?(prev.observacion||''):'', verif: prev?(prev.verificado_por||''):'', responsable: prev?(prev.responsable||DEF_RESP):DEF_RESP};
+    const bC=el('button',{type:'button'},'Cumple'), bN=el('button',{type:'button'},'No cumple'), bA=el('button',{type:'button'},'N/A');
     function paint(){ bC.className=state[it.id].resultado==='cumple'?'on-cumple':''; bN.className=state[it.id].resultado==='no_cumple'?'on-nc':''; bA.className=state[it.id].resultado==='na'?'on-na':''; }
     bC.onclick=()=>{state[it.id].resultado='cumple';paint();calc();};
     bN.onclick=()=>{state[it.id].resultado='no_cumple';paint();calc();};
     bA.onclick=()=>{state[it.id].resultado='na';paint();calc();};
     const seg=el('div',{class:'seg'},bC,bN,bA); paint();
-    const obsIn=el('input',{class:'field chk-obs',placeholder:'Observación (opcional)'});
+    const obsIn=el('input',{class:'field chk-obs',placeholder:'Observación (opcional)'}); obsIn.value=state[it.id].obs;
     obsIn.addEventListener('input',e=>state[it.id].obs=e.target.value);
     const title=el('div',{class:'t'}, it.texto);
     if(it.frecuencia==='semanal') title.appendChild(el('span',{class:'badge sem'},'Semanal'));
     if(it.frecuencia==='mensual') title.appendChild(el('span',{class:'badge sem'},'Mensual'));
     if(it.critico) title.appendChild(el('span',{class:'badge crit'},'Crítico 2ª✔'));
-    const respSel=userSelect(DEF_RESP); respSel.addEventListener('change',e=>state[it.id].responsable=e.target.value);
+    const respSel=userSelect(DEF_RESP); if(state[it.id].responsable){ respSel.value=state[it.id].responsable; } respSel.addEventListener('change',e=>state[it.id].responsable=e.target.value);
     const row=el('div',{class:'chk-item'}, title, seg, respSel);
-    if(it.critico){ const vIn=el('input',{class:'field chk-obs',placeholder:'Verificado por (2ª firma)'}); vIn.addEventListener('input',e=>state[it.id].verif=e.target.value); row.appendChild(vIn); }
-    row.appendChild(obsIn); itemsBox.appendChild(row);
+    if(it.critico){ const vIn=el('input',{class:'field chk-obs',placeholder:'Verificado por (2ª firma)'}); vIn.value=state[it.id].verif; vIn.addEventListener('input',e=>state[it.id].verif=e.target.value); row.appendChild(vIn); }
+    row.appendChild(obsIn);
+    // Foto de evidencia del punto (p. ej. cuando algo está NO conforme)
+    const fileIn=el('input',{type:'file',accept:'image/*',capture:'environment'}); fileIn.style.display='none';
+    const thumb=el('div',{class:'chk-foto'});
+    function paintFoto(){ thumb.innerHTML=''; if(fotosItems[it.id]){ const img=el('img',{src:fotosItems[it.id]}); const del=el('button',{type:'button',class:'link',style:'color:#b00',onclick:()=>{delete fotosItems[it.id];paintFoto();}},'quitar'); thumb.appendChild(img); thumb.appendChild(del); } }
+    fileIn.addEventListener('change',async e=>{ const f=e.target.files&&e.target.files[0]; if(!f)return; try{ fotosItems[it.id]=await fileToDataURL(f,900,0.55); paintFoto(); }catch(err){ toast('No se pudo procesar la foto'); } e.target.value=''; });
+    const fotoBtn=el('button',{type:'button',class:'btn sec sm',onclick:()=>fileIn.click()},'📷 Foto');
+    paintFoto();
+    row.appendChild(el('div',{class:'chk-fotorow'}, fotoBtn, fileIn, thumb));
+    itemsBox.appendChild(row);
   });
   function calc(){
     let cumpl=0,nc=0,ev=0;
@@ -2224,6 +2261,12 @@ async function formHacerChecklist(pl, planRow){
   }
   calc();
   const genNC=checkbox('Generar No Conformidad si hay incumplimientos', true);
+  // Fotos / evidencia general del checklist
+  const genFile=el('input',{type:'file',accept:'image/*',capture:'environment',multiple:true}); genFile.style.display='none';
+  const genThumbs=el('div',{class:'chk-foto'});
+  function paintGen(){ genThumbs.innerHTML=''; fotosGen.forEach((d,ix)=>{ const img=el('img',{src:d,style:'max-height:70px'}); const del=el('button',{type:'button',class:'link',style:'color:#b00',onclick:()=>{fotosGen.splice(ix,1);paintGen();}},'×'); const box=el('div',{style:'display:inline-flex;flex-direction:column;align-items:center;margin:2px'}, img, del); genThumbs.appendChild(box); }); }
+  genFile.addEventListener('change',async e=>{ for(const f of (e.target.files||[])){ try{ fotosGen.push(await fileToDataURL(f,900,0.55)); }catch(err){} } paintGen(); e.target.value=''; });
+  const genBtn=el('button',{type:'button',class:'btn sec sm',onclick:()=>genFile.click()},'📷 Agregar fotos'); paintGen();
   const body=el('div',{},
     row2(lab('Fecha',fecha), lab('Monitor (ejecuta)',monitor)),
     esHigiene? lab('Persona evaluada',sujeto) : el('span'),
@@ -2231,21 +2274,34 @@ async function formHacerChecklist(pl, planRow){
     itemsBox, tot,
     lab('Acciones correctivas',acciones),
     lab('Observaciones generales',obs),
+    lab('Fotos / evidencia', el('div',{class:'chk-fotorow'}, genBtn, genFile, genThumbs)),
     lab('Verificado por (supervisor)',verif),
     genNC.wrap);
-  openCustomModal('Checklist — '+pl.nombre, body, async ()=>{
+  openCustomModal((ex?'Editar checklist — ':'Checklist — ')+pl.nombre, body, async ()=>{
     const r=calc();
     if(r.ev===0){toast('Marca al menos un punto');return false;}
+    let FOTOS_OFF=false;
+    const fotos={items:fotosItems, generales:fotosGen};
     const cl={plantilla_id:pl.id, codigo:pl.codigo, nombre:pl.nombre, zona:pl.zona, fecha:fecha.value||hoyISO(),
       sujeto: esHigiene?(sujeto.value.trim()||null):null, monitor:monitor.value.trim()||USER.nombre,
       verificado_por:verif.value.trim()||null, total_items:r.ev, total_cumplidos:r.cumpl, total_nc:r.nc,
-      acciones_correctivas:acciones.value.trim()||null, observaciones:obs.value.trim()||null, estado:'cerrado'};
-    const ins=await dbInsert('checklists',cl);
-    if(ins.error){toast('Error: '+ins.error.message);return false;}
-    const clId=ins.data.id;
+      acciones_correctivas:acciones.value.trim()||null, observaciones:obs.value.trim()||null, estado:'cerrado', fotos:fotos};
+    let clId;
+    if(ex){
+      let up=await dbUpdate('checklists',ex.id,cl);
+      if(up.error && /fotos|column|columna/i.test(up.error.message||'')){ const cl2=Object.assign({},cl); delete cl2.fotos; up=await dbUpdate('checklists',ex.id,cl2); FOTOS_OFF=true; }
+      if(up.error){toast('Error: '+up.error.message);return false;}
+      clId=ex.id;
+      await dbDeleteEq('checklist_respuestas','checklist_id',clId);
+    } else {
+      let ins=await dbInsert('checklists',cl);
+      if(ins.error && /fotos|column|columna/i.test(ins.error.message||'')){ const cl2=Object.assign({},cl); delete cl2.fotos; ins=await dbInsert('checklists',cl2); FOTOS_OFF=true; }
+      if(ins.error){toast('Error: '+ins.error.message);return false;}
+      clId=ins.data.id;
+    }
     const rows=items.map(it=>({checklist_id:clId,item_id:it.id,item_texto:it.texto,resultado:state[it.id].resultado,responsable:state[it.id].responsable||null,observacion:state[it.id].obs||null,verificado_por:state[it.id].verif||null}));
     await dbInsertMany('checklist_respuestas',rows);
-    if(r.nc>0 && genNC.el.checked){
+    if(!ex && r.nc>0 && genNC.el.checked){
       const fallos=items.filter(it=>state[it.id].resultado==='no_cumple').map(it=>it.texto+(state[it.id].obs?(' ('+state[it.id].obs+')'):'')).join('; ');
       const {count}=await dbCount('no_conformidades');
       await dbInsert('no_conformidades',{numero:'NC-'+new Date().getFullYear()+'-'+String((count||0)+1).padStart(3,'0'),
@@ -2253,9 +2309,9 @@ async function formHacerChecklist(pl, planRow){
         descripcion:'Checklist '+pl.nombre+': '+fallos, criterio:'Checklist diario', autoriza:USER.nombre,
         accion_correctiva:cl.acciones_correctivas});
     }
-    await bitacora('checklist','checklists',pl.codigo,{cumpl:r.cumpl,nc:r.nc});
+    await bitacora(ex?'editar_checklist':'checklist','checklists',pl.codigo,{cumpl:r.cumpl,nc:r.nc});
     if(planRow){ await dbUpdate('plan_semanal',planRow.id,{estado:'hecho',firmado_por:USER.nombre,firmado_at:new Date().toISOString(),checklist_id:clId}); }
-    toast('Checklist guardado y firmado'+(r.nc>0&&genNC.el.checked?' · se registró una NC':''));
+    toast((ex?'Checklist actualizado':'Checklist guardado y firmado')+(FOTOS_OFF?' (fotos no guardadas: falta la columna)':((!ex&&r.nc>0&&genNC.el.checked)?' · se registró una NC':'')));
     if(planRow) viewInicio(); else viewCalidad(); return true;
   });
 }
@@ -2265,7 +2321,8 @@ async function verChecklist(id){
   if(!c){toast('No se pudo cargar');return;}
   const rl={cumple:'Cumple',no_cumple:'NO cumple',na:'N/A'};
   const tdS='padding:5px;border:1px solid #ccc';
-  const rows=(rs||[]).map(r=>`<tr><td style="${tdS}">${esc(r.item_texto)}</td><td style="${tdS};text-align:center">${rl[r.resultado]||'—'}</td><td style="${tdS}">${esc(r.responsable||'')}</td><td style="${tdS}">${esc(r.observacion||'')}</td><td style="${tdS}">${esc(r.verificado_por||'')}</td></tr>`).join('');
+  const F=(c.fotos)||{items:{},generales:[]}; if(!F.items)F.items={}; if(!F.generales)F.generales=[];
+  const rows=(rs||[]).map(r=>{ const fimg=F.items[r.item_id]?`<br><img src="${F.items[r.item_id]}" style="max-height:80px;border-radius:6px;margin-top:4px">`:''; return `<tr><td style="${tdS}">${esc(r.item_texto)}</td><td style="${tdS};text-align:center">${rl[r.resultado]||'—'}</td><td style="${tdS}">${esc(r.responsable||'')}</td><td style="${tdS}">${esc(r.observacion||'')}${fimg}</td><td style="${tdS}">${esc(r.verificado_por||'')}</td></tr>`; }).join('');
   const area=el('div',{id:'printArea',style:'font-size:13px'});
   area.innerHTML=`
     <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:2px solid #333;padding-bottom:6px;margin-bottom:8px">
@@ -2281,13 +2338,25 @@ async function verChecklist(id){
       <tbody>${rows}</tbody></table>
     ${c.acciones_correctivas?`<div style="margin-top:8px"><b>Acciones correctivas:</b> ${esc(c.acciones_correctivas)}</div>`:''}
     ${c.observaciones?`<div style="margin-top:4px"><b>Observaciones:</b> ${esc(c.observaciones)}</div>`:''}
+    ${(F.generales&&F.generales.length)?`<div style="margin-top:8px"><b>Fotos / evidencia:</b><br>${F.generales.map(d=>`<img src="${d}" style="max-height:150px;border-radius:8px;margin:4px">`).join('')}</div>`:''}
     <div style="margin-top:12px;font-size:12px"><b>Verificado por:</b> ${esc(c.verificado_por||'________________')}</div>`;
   const root=$('#modalRoot');
   const btnP=el('button',{class:'btn accent',onclick:()=>window.print()},'🖨 Imprimir');
-  const modal=el('div',{class:'modal',style:'max-width:680px'}, el('h3',{},'Checklist '+(c.codigo||'')+' · '+fmtFecha(c.fecha)), area,
-    el('div',{class:'actions'}, el('button',{class:'btn sec',onclick:()=>root.innerHTML=''},'Cerrar'), btnP));
+  const acts=el('div',{class:'actions'}, el('button',{class:'btn sec',onclick:()=>root.innerHTML=''},'Cerrar'));
+  if(typeof canOperate==='function' && canOperate()){ acts.appendChild(el('button',{class:'btn sec',onclick:()=>editarChecklist(c.id)},'✏ Editar')); }
+  acts.appendChild(btnP);
+  const modal=el('div',{class:'modal',style:'max-width:680px'}, el('h3',{},'Checklist '+(c.codigo||'')+' · '+fmtFecha(c.fecha)), area, acts);
   const ov=el('div',{class:'ov',onclick:e=>{if(e.target===ov)root.innerHTML='';}}, modal);
   root.innerHTML=''; root.appendChild(ov);
+}
+async function editarChecklist(id){
+  const {data:c}=await dbGet('checklists',id);
+  if(!c){toast('No se pudo cargar');return;}
+  const {data:pl}=await dbGet('checklist_plantillas',c.plantilla_id);
+  if(!pl){toast('La plantilla de este checklist ya no existe; no se puede editar.');return;}
+  const {data:rs}=await dbList('checklist_respuestas',{filtros:{checklist_id:id}});
+  $('#modalRoot').innerHTML='';
+  formHacerChecklist(pl, null, {c:c, rs:rs});
 }
 /* ---- Plantillas (definición de checklists) ---- */
 async function calPlantillas(host){
