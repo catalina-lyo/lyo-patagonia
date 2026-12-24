@@ -723,32 +723,45 @@ async function viewStock(){
   const v=$('#view'); v.innerHTML='';
   const p=el('div',{class:'panel'});
   p.appendChild(el('h2',{},'Stock de materia prima'));
-  p.appendChild(el('p',{class:'hint'},'Disponible por lote, ordenado FEFO (primero el que vence antes). En rojo, lotes que vencen en menos de 30 días.'));
+  p.appendChild(el('p',{class:'hint'},'Por tipo de materia prima: cuánto queda en bodega. Toca un tipo para ver sus lotes (fecha de recepción, proveedor, vencimiento). En rojo, lotes que vencen en menos de 30 días.'));
   const body=el('div'); p.appendChild(body); v.appendChild(p);
-  const {data,error}=await dbList('lotes_mp',{filtros:{activo:true,aceptado:true,cantidad_restante:{op:'gt',val:0.0001}},ordenCol:'vencimiento',ordenDir:'asc',nullsLast:true});
+  const {data,error}=await dbList('lotes_mp',{filtros:{activo:true,aceptado:true},ordenCol:'vencimiento',ordenDir:'asc',nullsLast:true});
   if(error){body.appendChild(el('p',{class:'empty'},'Error: '+error.message));return;}
-  if(!data.length){body.appendChild(el('p',{class:'empty'},'No hay stock disponible. Registra recepciones.'));return;}
+  if(!data||!data.length){body.appendChild(el('p',{class:'empty'},'No hay materia prima registrada. Registra recepciones.'));return;}
   const _mp=await mapById('materias_primas'), _pv=await mapById('proveedores');
   data.forEach(l=>{ l.materias_primas=_mp[l.materia_prima_id]||null; l.proveedores=_pv[l.proveedor_id]||null; });
   const groups={};
   data.forEach(l=>{const k=l.materia_prima_id;
     (groups[k]=groups[k]||{nombre:(l.materias_primas?`${l.materias_primas.codigo} · ${l.materias_primas.nombre}`:'—'),lotes:[],total:0});
     groups[k].lotes.push(l); groups[k].total+=Number(l.cantidad_restante)||0;});
-  Object.values(groups).forEach(g=>{
-    body.appendChild(el('div',{style:'display:flex;justify-content:space-between;align-items:center;margin:16px 0 6px'},
-      el('b',{},g.nombre), el('span',{class:'pill on'},fmtKg(g.total)+' kg disp.')));
+  const arr=Object.values(groups).sort((a,b)=>b.total-a.total);
+  const totalBodega=arr.reduce((s,g)=>s+g.total,0);
+  body.appendChild(el('div',{style:'font-weight:800;color:var(--brand-d);margin:4px 0 12px;font-size:15px'}, 'Total en bodega: '+fmtKg(totalBodega)+' kg · '+arr.length+' tipos de materia prima'));
+  arr.forEach(g=>{
+    const conStock=g.lotes.filter(l=>(Number(l.cantidad_restante)||0)>0.0001).length;
+    const caret=el('span',{style:'display:inline-block;width:16px;color:var(--muted)'},'▸');
+    const head=el('div',{style:'display:flex;justify-content:space-between;align-items:center;gap:10px;padding:13px 14px;border:1px solid var(--line);border-radius:10px;margin-bottom:8px;cursor:pointer;background:#fff'});
+    head.appendChild(el('div',{style:'display:flex;align-items:center;gap:8px'}, caret,
+      el('div',{}, el('b',{},g.nombre), el('div',{class:'hint',style:'margin:2px 0 0'}, conStock+' lote'+(conStock===1?'':'s')+' con stock'+(g.lotes.length>conStock?(' · '+(g.lotes.length-conStock)+' agotado'+((g.lotes.length-conStock)===1?'':'s')):'')))));
+    head.appendChild(el('span',{class:'pill '+(g.total>0?'on':'gray'),style:'font-size:14px;white-space:nowrap'}, fmtKg(g.total)+' kg en bodega'));
+    const detail=el('div',{style:'display:none;margin:-4px 0 14px'});
     const tbody=el('tbody');
     const tbl=el('table',{}, el('thead',{}, el('tr',{},
-      th('Lote prov.'),th('Proveedor'),th('Disponible'),th('Vence'),th('Recibido'),th('Ubicación'))), tbody);
+      th('Lote prov.'),th('Proveedor'),th('Recibido el'),th('Cantidad'),th('Queda'),th('Vence'),th('Ubicación'))), tbody);
     g.lotes.forEach(l=>{
       const soon=l.vencimiento && (new Date(l.vencimiento)-new Date())/864e5 < 30;
-      tbody.appendChild(el('tr',{},
+      const rest=Number(l.cantidad_restante)||0;
+      tbody.appendChild(el('tr',{style:rest<=0.0001?'opacity:.5':''},
         td(l.lote_proveedor||'—'), td(l.proveedores?l.proveedores.nombre:'—'),
-        td(fmtKg(l.cantidad_restante)+' kg'),
+        td(l.fecha_recepcion||'—'), td(fmtKg(l.cantidad_kg)+' kg'),
+        td(rest>0.0001?el('b',{},fmtKg(rest)+' kg'):el('span',{class:'pill gray'},'agotado')),
         td(soon?el('span',{class:'pill off'},l.vencimiento):(l.vencimiento||'—')),
-        td(l.fecha_recepcion||'—'), td(l.ubicacion||'—')));
+        td(l.ubicacion||'—')));
     });
-    const w=el('div',{class:'tbl-wrap'}); w.appendChild(tbl); body.appendChild(w);
+    const w=el('div',{class:'tbl-wrap'}); w.appendChild(tbl); detail.appendChild(w);
+    let open=false;
+    head.onclick=()=>{ open=!open; detail.style.display=open?'block':'none'; caret.textContent=open?'▾':'▸'; };
+    body.appendChild(head); body.appendChild(detail);
   });
 }
 
