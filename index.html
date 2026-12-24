@@ -147,6 +147,7 @@
   .chk-foto img{max-height:54px;border-radius:6px;border:1px solid var(--line)}
   .liofil-etapa{display:flex;gap:8px;align-items:center;margin-bottom:6px}
   .liofil-head{display:flex;gap:8px;font-size:11px;color:var(--muted);font-weight:700;margin-bottom:2px}
+  .btn.xs{padding:5px 10px;font-size:12px;border-radius:7px}
 
   /* ---- Etiqueta imprimible ---- */
   .label{border:1px solid #000;border-radius:6px;padding:12px 14px;background:#fff;color:#111;
@@ -766,13 +767,13 @@ async function viewStock(){
 }
 
 /* ========================= PRODUCCIÓN (dos etapas) ========================= */
-let PROD_F_PROD='', PROD_F_MES='', PROD_F_DIA='';
+let PROD_F_PROD='', PROD_F_MES='', PROD_F_DIA='', PROD_F_FTIPO='ingreso';
 async function viewProduccion(){
   if(USER.rol==='operario') return viewProduccionOperario();
   const v=$('#view'); v.innerHTML='';
   const p=el('div',{class:'panel'});
   p.appendChild(el('h2',{},'Producción (batches)'));
-  p.appendChild(el('p',{class:'hint'},'Filtra por producto y fecha (mes o día) para encontrar un lote rápido. Abre el batch del día, cada operario carga sus bandejas, y al salir seco se cierra y genera el producto terminado.'));
+  p.appendChild(el('p',{class:'hint'},'Arriba los batches EN PROCESO (en la lío ahora); abajo los TERMINADOS. Cada fila muestra lo principal; en "⋯ Más" están las demás acciones. Filtra por producto y fecha para encontrar un lote.'));
   const bar=el('div',{class:'rowbtns'});
   bar.appendChild(el('div',{class:'spacer'}));
   if(canCalidad()) bar.appendChild(el('button',{class:'btn sec sm',onclick:()=>formBatchCompleto()},'+ Batch completo (histórico)'));
@@ -796,66 +797,92 @@ async function viewProduccion(){
   selProd.innerHTML='<option value="">Todos los productos</option>'+
     Object.values(usados).sort((a,b)=>(a.codigo||'').localeCompare(b.codigo||''))
       .map(pr=>`<option value="${pr.id}"${PROD_F_PROD===pr.id?' selected':''}>${esc(pr.codigo)} · ${esc(pr.nombre)} (${pr.especie})</option>`).join('');
+  const selTipo=el('select',{class:'field'});
+  selTipo.innerHTML='<option value="ingreso"'+(PROD_F_FTIPO==='ingreso'?' selected':'')+'>Fecha de ingreso a la lío</option>'+
+    '<option value="corte"'+(PROD_F_FTIPO==='corte'?' selected':'')+'>Fecha de corte</option>';
   const inMes=el('input',{class:'field',type:'month',value:PROD_F_MES});
   const inDia=el('input',{class:'field',type:'date',value:PROD_F_DIA});
   const btnLimpiar=el('button',{class:'btn sec sm'},'Limpiar');
   const fbar=el('div',{class:'filterbar'});
   fbar.appendChild(lab('Producto',selProd));
+  fbar.appendChild(lab('Buscar por',selTipo));
   fbar.appendChild(lab('Mes',inMes));
   fbar.appendChild(lab('Día',inDia));
   fbar.appendChild(el('div',{style:'align-self:flex-end'},btnLimpiar));
   p.appendChild(fbar);
   const resumen=el('div',{class:'hint',style:'margin:4px 0 10px;font-weight:700;color:var(--brand-d)'});
   p.appendChild(resumen);
+  const secProc=el('div'); const secTerm=el('div'); p.appendChild(secProc); p.appendChild(secTerm);
 
-  const wrap=el('div',{class:'tbl-wrap'}); const tbody=el('tbody');
-  const tbl=el('table',{}, el('thead',{}, el('tr',{},
-    th('Código'),th('Fecha'),th('Producto'),th('Operario'),th('Bandejas'),th('Cargado'),th('Seco'),th('Rend.'),th('Estado'),th(''))), tbody);
-  wrap.appendChild(tbl); p.appendChild(wrap);
+  function fechaDe(b){ return PROD_F_FTIPO==='ingreso' ? (b.fecha_ingreso||b.fecha||'') : (b.fecha||''); }
+  function opsResumen(s){ if(!s) return '—'; const a=String(s).split(',').map(x=>x.trim()).filter(Boolean); if(a.length<=1) return a[0]||'—'; return a[0]+' +'+(a.length-1); }
 
+  function filaAcciones(b){
+    const enProc=b.estado==='en_proceso'; const ptB=ptByBatch[b.id];
+    const wrap=el('div',{class:'rowbtns',style:'margin:0;justify-content:flex-end'});
+    if(enProc){
+      if(canOperate()){
+        wrap.appendChild(el('button',{class:'btn accent xs',onclick:()=>formAgregarBandeja(b)},'+ Kilos'));
+        wrap.appendChild(el('button',{class:'btn sec xs',onclick:()=>formCerrarBatch(b)},'Cerrar'));
+      }
+    } else {
+      if(ptB && ptB.bolsas_confirmadas==null && canOperate()) wrap.appendChild(el('button',{class:'btn sec xs',style:'color:#b26a00;border-color:#e0c08a',onclick:()=>formConfirmarCajas(b,ptB)},'Confirmar cajas'));
+      else if(ptB && ptB.bolsas_confirmadas!=null) wrap.appendChild(el('span',{class:'pill on',style:'font-size:11px'},'📦 Encajado'));
+      if(canCalidad()){
+        if(b.humedad!=null) wrap.appendChild(el('span',{class:'pill on',style:'font-size:11px'},'💧 '+Number(b.humedad).toFixed(1)+'%'));
+        else wrap.appendChild(el('button',{class:'btn sec xs',style:'color:#b26a00;border-color:#e0c08a',onclick:()=>formHumedad(b)},'+ Humedad'));
+      }
+    }
+    const mas=el('span',{class:'rowbtns',style:'display:none;margin:0'});
+    mas.appendChild(el('button',{class:'link',onclick:()=>verBatchBandejas(b)},'Ver bandejas'));
+    if(canOperate()) mas.appendChild(el('button',{class:'link',style:b.liofilizacion?'':'color:#2a6ebb',onclick:()=>formLiofilizacion(b)}, b.liofilizacion?'❄ Liofilización':'❄ + Liofilización'));
+    if(USER.rol==='admin'){
+      mas.appendChild(el('button',{class:'link',onclick:()=>formEditarBatch(b)},'Editar'));
+      mas.appendChild(el('button',{class:'link',style:'color:#b00',onclick:()=>eliminarBatch(b)},'Eliminar'));
+    }
+    const toggle=el('button',{class:'btn sec xs',onclick:()=>{ const open=mas.style.display==='none'; mas.style.display=open?'inline-flex':'none'; toggle.textContent=open?'⋯ Menos':'⋯ Más'; }},'⋯ Más');
+    wrap.appendChild(toggle); wrap.appendChild(mas);
+    return wrap;
+  }
+  function filaBatch(b){
+    const enProc=b.estado==='en_proceso';
+    const cargado=enProc?(sumB[b.id]||0):b.peso_total;
+    return el('tr',{},
+      td(el('b',{},b.codigo)),
+      td(b.productos?b.productos.codigo:'—'),
+      td(b.fecha||'—'), td(b.fecha_ingreso||'—'),
+      td(opsResumen(b.operario)),
+      td(fmtKg(cargado)+' kg'),
+      td(b.peso_seco!=null?fmtKg(b.peso_seco)+' kg':'—'),
+      td(b.rendimiento!=null?Number(b.rendimiento).toFixed(1)+'%':'—'),
+      td(estadoPill(b.estado)), td(filaAcciones(b)));
+  }
+  function tablaDe(lista){
+    const tbody=el('tbody');
+    const tbl=el('table',{}, el('thead',{}, el('tr',{},
+      th('Código'),th('Producto'),th('Corte'),th('Ingreso lío'),th('Operarios'),th('Entrada'),th('Seco'),th('Rend.'),th('Estado'),th(''))), tbody);
+    lista.forEach(b=> tbody.appendChild(filaBatch(b)));
+    const w=el('div',{class:'tbl-wrap'}); w.appendChild(tbl); return w;
+  }
   function pintar(){
-    tbody.innerHTML='';
+    secProc.innerHTML=''; secTerm.innerHTML='';
     const rows=(data||[]).filter(b=>{
       if(PROD_F_PROD && b.producto_id!==PROD_F_PROD) return false;
-      const f=b.fecha||'';
+      const f=fechaDe(b);
       if(PROD_F_DIA){ if(f!==PROD_F_DIA) return false; }
       else if(PROD_F_MES){ if(f.slice(0,7)!==PROD_F_MES) return false; }
       return true;
     });
     let nkg=0,nseco=0; rows.forEach(b=>{ nkg+=Number(b.peso_total)||0; nseco+=Number(b.peso_seco)||0; });
     resumen.textContent=rows.length+' batch'+(rows.length===1?'':'es')+' · '+fmtKg(nkg)+' kg procesados · '+fmtKg(nseco)+' kg secos';
-    if(!rows.length){ tbody.appendChild(trMsg('No hay batches con ese filtro.')); return; }
-    rows.forEach(b=>{
-      const enProc=b.estado==='en_proceso';
-      const cargado=enProc?(sumB[b.id]||0):b.peso_total;
-      const acc=el('div',{class:'rowbtns',style:'margin:0'});
-      acc.appendChild(el('button',{class:'link',onclick:()=>verBatchBandejas(b)},'Ver bandejas'));
-      if(canOperate()) acc.appendChild(el('button',{class:'link',style:b.liofilizacion?'':'color:#2a6ebb',onclick:()=>formLiofilizacion(b)}, b.liofilizacion?'❄ Liofilización':'❄ + Liofilización'));
-      if(enProc){
-        acc.appendChild(el('button',{class:'link',onclick:()=>formAgregarBandeja(b)},'+ Bandeja'));
-        acc.appendChild(el('button',{class:'link',onclick:()=>formCerrarBatch(b)},'Cerrar'));
-      }
-      const ptB=ptByBatch[b.id];
-      if(ptB && ptB.bolsas_confirmadas==null && canOperate()){
-        acc.appendChild(el('button',{class:'link',style:'color:#b26a00',onclick:()=>formConfirmarCajas(b,ptB)},'Confirmar cajas'));
-      }
-      if(b.estado!=='en_proceso' && canCalidad()){
-        acc.appendChild(el('button',{class:'link',style:b.humedad!=null?'':'color:#b26a00',onclick:()=>formHumedad(b)}, b.humedad!=null?('Humedad '+Number(b.humedad).toFixed(1)+'%'):'+ Humedad'));
-      }
-      if(USER.rol==='admin'){
-        acc.appendChild(el('button',{class:'link',onclick:()=>formEditarBatch(b)},'Editar'));
-        acc.appendChild(el('button',{class:'link',style:'color:#b00',onclick:()=>eliminarBatch(b)},'Eliminar'));
-      }
-      tbody.appendChild(el('tr',{},
-        td(el('b',{},b.codigo)), td(b.fecha||'—'),
-        td(b.productos?b.productos.codigo:'—'), td(b.operario||'—'),
-        td(String(cntB[b.id]||0)),
-        td(fmtKg(cargado)+' kg'), td(b.peso_seco!=null?fmtKg(b.peso_seco)+' kg':'—'),
-        td(b.rendimiento!=null?Number(b.rendimiento).toFixed(1)+'%':'—'),
-        td(estadoPill(b.estado)), td(acc)));
-    });
+    const proc=rows.filter(b=>b.estado==='en_proceso'); const term=rows.filter(b=>b.estado!=='en_proceso');
+    secProc.appendChild(el('h3',{style:'margin:14px 0 6px'},'⏳ En proceso ('+proc.length+')'));
+    secProc.appendChild(proc.length?tablaDe(proc):el('p',{class:'hint'},'No hay batches en proceso con este filtro.'));
+    secTerm.appendChild(el('h3',{style:'margin:18px 0 6px'},'✅ Terminados ('+term.length+')'));
+    secTerm.appendChild(term.length?tablaDe(term):el('p',{class:'hint'},'No hay batches terminados con este filtro.'));
   }
   selProd.addEventListener('change',()=>{ PROD_F_PROD=selProd.value; pintar(); });
+  selTipo.addEventListener('change',()=>{ PROD_F_FTIPO=selTipo.value; pintar(); });
   inMes.addEventListener('change',()=>{ PROD_F_MES=inMes.value; if(PROD_F_MES){ PROD_F_DIA=''; inDia.value=''; } pintar(); });
   inDia.addEventListener('change',()=>{ PROD_F_DIA=inDia.value; if(PROD_F_DIA){ PROD_F_MES=''; inMes.value=''; } pintar(); });
   btnLimpiar.addEventListener('click',()=>{ PROD_F_PROD='';PROD_F_MES='';PROD_F_DIA=''; selProd.value='';inMes.value='';inDia.value=''; pintar(); });
