@@ -1449,8 +1449,13 @@ async function formHumedad(b){
   openCustomModal('Registrar humedad', body, async ()=>{
     if(hum.value===''){ toast('Ingresa la humedad'); return false; }
     const h=Number(hum.value);
-    const up=await dbUpdate('batches',b.id,{humedad:h});
-    if(up.error){ toast('Error: '+up.error.message); return false; }
+    // Admin actualiza directo; calidad va por RPC con permiso (api_set_humedad)
+    let up=await dbUpdate('batches',b.id,{humedad:h});
+    if(up.error){
+      const r=await sbrpc('api_set_humedad',{p_token:USER.token,p_batch:b.id,p_humedad:h});
+      const rerr=(r&&r.error&&r.error.message)||(r&&r.data&&r.data.error);
+      if(rerr){ toast('No se pudo guardar la humedad: '+rerr); return false; }
+    }
     // registro trazable en registros_calidad
     await dbInsert('registros_calidad',{tipo:'humedad',fecha:fecha.value||hoyISO(),responsable:(resp.value||USER.nombre),
       datos:{batch:b.codigo,humedad:h,obs:obs.value.trim()||null}, verificado_por:null});
