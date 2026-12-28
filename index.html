@@ -1257,47 +1257,108 @@ async function cargarBandejaOperario(sel){
 /* ---- Detalle de bandejas de un batch (jefatura ve y edita todo) ---- */
 async function formLiofilizacion(b){
   const L = b.liofilizacion || {};
-  const etapasInit = (L.etapas && L.etapas.length) ? L.etapas : [
-    {nombre:'Congelación', temp:'', horas:''},
-    {nombre:'Secado primario (sublimación)', temp:'', horas:''},
-    {nombre:'Secado secundario (desorción)', temp:'', horas:''}
-  ];
+  const LIO = { receta:L.receta||null, parametros:L.parametros||null, lecturas:Array.isArray(L.lecturas)?L.lecturas.slice():[], fotos:L.fotos||{} };
+  // ---- IA: leer foto vía Edge Function ----
+  async function analizar(tipo, dataURL){
+    try{
+      const r=await sb.functions.invoke('leer-lio',{body:{tipo,image:dataURL}});
+      if(r.error) return {error:(r.error.message||'no se pudo conectar con la función')};
+      const d=r.data; if(d&&d.error) return {error:d.error};
+      return {data:(d&&d.data)||null};
+    }catch(e){ return {error:String(e.message||e)}; }
+  }
+  function pickFoto(cb){
+    const inp=el('input',{type:'file',accept:'image/*',capture:'environment'}); inp.style.display='none'; document.body.appendChild(inp);
+    inp.addEventListener('change',async e=>{ const f=e.target.files&&e.target.files[0]; inp.remove(); if(!f)return;
+      let hi,lo; try{ hi=await fileToDataURL(f,1400,0.7); lo=await fileToDataURL(f,520,0.45); }catch(err){ toast('No se pudo leer la foto'); return; }
+      cb(hi,lo); });
+    inp.click();
+  }
+  // ---- Parámetros ----
+  const paramBox=el('div',{class:'hint',style:'margin:2px 0 6px'});
+  function pintarParam(){ if(LIO.parametros){ const p=LIO.parametros;
+      paramBox.innerHTML='✅ Parámetros'+(p.receta_numero!=null?(' (receta '+p.receta_numero+')'):'')+(p.nombre?(' · '+esc(p.nombre)):'')+' — vacío '+(p.vacio_inicio_pa??'?')+'/'+(p.vacio_parada_pa??'?')+' Pa · lím. estante '+(p.limite_estante_c??'?')+'° · cond. '+(p.limite_condensador_c??'?')+'°'; }
+    else paramBox.textContent='Sin foto de parámetros aún.'; }
+  pintarParam();
+  const btnParam=el('button',{type:'button',class:'btn sec sm',onclick:()=>pickFoto(async(hi,lo)=>{
+    paramBox.textContent='📷 Analizando parámetros…'; const res=await analizar('parametros',hi); LIO.fotos.parametros=lo;
+    if(res.error){ paramBox.innerHTML='⚠ '+esc(res.error)+' · guardé la foto, puedes reintentar'; return; }
+    LIO.parametros=res.data; pintarParam(); toast('Parámetros leídos ✅'); })},'📷 Foto parámetros');
+  // ---- Receta (modo de etapa) ----
+  const recetaBox=el('div',{class:'hint',style:'margin:2px 0 6px'});
+  function pintarReceta(){ if(LIO.receta){ const r=LIO.receta; const ps=(r.pasos||[]).map(p=>'P'+p.paso+':'+p.temp_c+'°'+(p.tiempo_min!=null?('/'+p.tiempo_min+'m'):'')).join(' · ');
+      recetaBox.innerHTML='✅ Receta'+(r.receta_numero!=null?(' '+r.receta_numero):'')+' — '+ps; }
+    else recetaBox.textContent='Sin foto de receta (modo de etapa) aún.'; }
+  pintarReceta();
+  const btnReceta=el('button',{type:'button',class:'btn sec sm',onclick:()=>pickFoto(async(hi,lo)=>{
+    recetaBox.textContent='📷 Analizando receta…'; const res=await analizar('etapas',hi); LIO.fotos.etapas=lo;
+    if(res.error){ recetaBox.innerHTML='⚠ '+esc(res.error)+' · guardé la foto, puedes reintentar'; return; }
+    LIO.receta=res.data; pintarReceta(); toast('Receta leída ✅'); })},'📷 Foto receta (modo de etapa)');
+  // ---- Tiempos ----
   const ingreso=el('input',{class:'field',type:'datetime-local'}); if(L.ingreso) ingreso.value=L.ingreso;
   const salida=el('input',{class:'field',type:'datetime-local'}); if(L.salida) salida.value=L.salida;
   const tiempoLbl=el('div',{class:'hint',style:'font-weight:700;color:var(--brand-d);margin:4px 0 8px'});
   function calcTiempo(){
-    if(ingreso.value && salida.value){
-      const h=(new Date(salida.value)-new Date(ingreso.value))/3600000;
-      if(h>0){ const dd=Math.floor(h/24), hh=Math.round((h-dd*24)*10)/10;
-        tiempoLbl.textContent='Tiempo total: '+h.toFixed(1)+' h'+(dd>0?('  ('+dd+' d '+hh+' h)'):''); }
+    if(ingreso.value && salida.value){ const h=(new Date(salida.value)-new Date(ingreso.value))/3600000;
+      if(h>0){ const dd=Math.floor(h/24), hh=Math.round((h-dd*24)*10)/10; tiempoLbl.textContent='Tiempo total: '+h.toFixed(1)+' h'+(dd>0?('  ('+dd+' d '+hh+' h)'):''); }
       else tiempoLbl.textContent='⚠ La salida debe ser posterior al ingreso.';
     } else tiempoLbl.textContent='Tiempo total: — (ingresa fecha/hora de entrada y de salida)';
   }
   ingreso.addEventListener('input',calcTiempo); salida.addEventListener('input',calcTiempo);
+  // ---- Monitoreo (lecturas) ----
+  const lectBox=el('div');
+  const MOM={inicio:'🟢 Inicio',durante:'🟡 Durante',fin:'🔴 Fin'};
+  function pintarLecturas(){
+    lectBox.innerHTML='';
+    if(!LIO.lecturas.length){ lectBox.appendChild(el('p',{class:'hint'},'Sin lecturas aún. Agrega una foto de "Monitoreo del Estado" al inicio, durante y al final del proceso.')); return; }
+    LIO.lecturas.forEach((lc,ix)=>{
+      const row=el('div',{style:'border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:6px;font-size:12.5px'});
+      row.innerHTML='<b>'+(MOM[lc.momento]||lc.momento)+'</b> <span style="color:#777">'+esc(lc.hora||'')+'</span>'+
+        '<br>Presión: '+((lc.presion_pa||[]).join(' / ')||'—')+' Pa · Tubería: '+(lc.tuberia_bar!=null?lc.tuberia_bar+' Bar':'—')+
+        '<br>Estante: '+(lc.estante_c!=null?lc.estante_c+'°':'—')+' · Secado: '+((lc.camara_secado_c||[]).join('/')||'—')+'°'+
+        '<br>Condensador: '+((lc.condensador_c||[]).join('/')||'—')+'° · Calentador: '+(lc.calentador_c!=null?lc.calentador_c+'°':'—')+' · Escape: '+(lc.escape_c!=null?lc.escape_c+'°':'—');
+      row.appendChild(el('div',{style:'margin-top:4px'}, el('button',{type:'button',class:'link',style:'color:#b00',onclick:()=>{ LIO.lecturas.splice(ix,1); pintarLecturas(); }},'quitar')));
+      lectBox.appendChild(row);
+    });
+  }
+  pintarLecturas();
+  const momentoSel=el('select',{class:'field',style:'max-width:150px'}); momentoSel.innerHTML='<option value="inicio">🟢 Inicio</option><option value="durante">🟡 Durante</option><option value="fin">🔴 Fin</option>';
+  const btnLectura=el('button',{type:'button',class:'btn accent sm',onclick:()=>pickFoto(async(hi,lo)=>{
+    const prev=el('div',{class:'hint'},'📷 Analizando monitoreo…'); lectBox.insertBefore(prev,lectBox.firstChild);
+    const res=await analizar('monitoreo',hi); prev.remove(); const d=res.data||{};
+    if(res.error) toast('⚠ '+res.error+' — agregué la foto, edítala si quieres');
+    LIO.lecturas.push({ momento:momentoSel.value, hora:(d.fecha_hora||new Date().toLocaleString('es-CL')),
+      presion_pa:d.presion_pa||[], tuberia_bar:(d.tuberia_bar??null), estante_c:(d.estante_c??null),
+      camara_secado_c:d.camara_secado_c||[], condensador_c:d.condensador_c||[], calentador_c:(d.calentador_c??null), escape_c:(d.escape_c??null), foto:lo });
+    pintarLecturas(); if(!res.error) toast('Lectura '+momentoSel.value+' agregada ✅'); })},'📷 Agregar lectura');
+  // ---- Etapas manual (opcional, se mantiene) ----
+  const etapasInit = (L.etapas && L.etapas.length) ? L.etapas : [];
   const etapasBox=el('div'); const etapas=[];
-  function addEtapa(d){
-    d=d||{};
+  function addEtapa(d){ d=d||{};
     const nombreEl=el('input',{class:'field',placeholder:'Etapa'}); nombreEl.value=d.nombre||'';
     const tempEl=el('input',{class:'field',type:'number',step:'0.1',placeholder:'°C'}); if(d.temp!=null&&d.temp!=='') tempEl.value=d.temp;
     const horasEl=el('input',{class:'field',type:'number',step:'0.1',placeholder:'horas'}); if(d.horas!=null&&d.horas!=='') horasEl.value=d.horas;
     const row=el('div',{class:'liofil-etapa'});
     const rm=el('button',{type:'button',class:'link',style:'color:#b00',onclick:()=>{ const i=etapas.findIndex(x=>x.row===row); if(i>=0)etapas.splice(i,1); row.remove(); }},'×');
-    row.appendChild(el('div',{style:'flex:2'},nombreEl));
-    row.appendChild(el('div',{style:'flex:1'},tempEl));
-    row.appendChild(el('div',{style:'flex:1'},horasEl));
-    row.appendChild(rm);
+    row.appendChild(el('div',{style:'flex:2'},nombreEl)); row.appendChild(el('div',{style:'flex:1'},tempEl)); row.appendChild(el('div',{style:'flex:1'},horasEl)); row.appendChild(rm);
     etapas.push({nombreEl,tempEl,horasEl,row}); etapasBox.appendChild(row);
   }
   etapasInit.forEach(addEtapa);
-  const addBtn=el('button',{type:'button',class:'btn sec sm',onclick:()=>addEtapa({})},'+ Etapa');
+  const addBtn=el('button',{type:'button',class:'btn sec sm',onclick:()=>addEtapa({})},'+ Etapa manual');
   const obs=el('textarea',{class:'field',rows:'2'}); if(L.obs) obs.value=L.obs;
   calcTiempo();
   const body=el('div',{},
     el('div',{class:'trace-h'},'Liofilización · '+b.codigo),
-    row2(lab('Entra a la liofilizadora (fecha y hora)',ingreso), lab('Sale de la liofilizadora (fecha y hora)',salida)),
-    tiempoLbl,
-    el('div',{class:'trace-h'},'Temperaturas por etapa'),
-    el('div',{class:'liofil-head'}, el('div',{style:'flex:2'},'Etapa'), el('div',{style:'flex:1'},'Temp (°C)'), el('div',{style:'flex:1'},'Horas'), el('div',{style:'width:18px'},'')),
+    el('div',{class:'hint'},'Al inicio sube la foto de parámetros y la de la receta. Durante el proceso agrega lecturas de "Monitoreo del Estado" (inicio / durante / fin). La IA lee la foto y rellena los datos sola.'),
+    el('div',{class:'trace-h'},'Inicio del batch · fotos'),
+    el('div',{class:'rowbtns',style:'margin:0'}, btnParam, btnReceta),
+    paramBox, recetaBox,
+    el('div',{class:'trace-h'},'Tiempos'),
+    row2(lab('Entra a la lío (fecha y hora)',ingreso), lab('Sale de la lío (fecha y hora)',salida)), tiempoLbl,
+    el('div',{class:'trace-h'},'Monitoreo del proceso'),
+    el('div',{class:'rowbtns',style:'margin:0;align-items:flex-end'}, lab('Momento',momentoSel), btnLectura),
+    lectBox,
+    el('div',{class:'trace-h'},'Etapas (manual, opcional)'),
     etapasBox, el('div',{style:'margin-top:4px'}, addBtn),
     lab('Observaciones del ciclo',obs));
   openCustomModal('Liofilización — '+b.codigo, body, async ()=>{
@@ -1305,13 +1366,14 @@ async function formLiofilizacion(b){
       .filter(e=>e.nombre||e.temp!=null||e.horas!=null);
     let horasTot=null;
     if(ingreso.value && salida.value){ const d=(new Date(salida.value)-new Date(ingreso.value))/3600000; if(d>0) horasTot=Math.round(d*100)/100; }
-    const data={ingreso:ingreso.value||null, salida:salida.value||null, horas_total:horasTot, etapas:et,
-      obs:obs.value.trim()||null, registrado_por:USER.nombre, registrado_at:new Date().toISOString()};
+    const data={ingreso:ingreso.value||null, salida:salida.value||null, horas_total:horasTot,
+      receta:LIO.receta, parametros:LIO.parametros, lecturas:LIO.lecturas, fotos:LIO.fotos,
+      etapas:et, obs:obs.value.trim()||null, registrado_por:USER.nombre, registrado_at:new Date().toISOString()};
     let up=await dbUpdate('batches',b.id,{liofilizacion:data});
     if(up.error && /liofil|column|columna/i.test(up.error.message||'')){ toast('Falta la columna "liofilizacion": corre el SQL que te pasé.'); return false; }
     if(up.error){ toast('Error: '+up.error.message); return false; }
     b.liofilizacion=data;
-    await bitacora('liofilizacion','batches',b.codigo,{horas:horasTot,etapas:et.length});
+    await bitacora('liofilizacion','batches',b.codigo,{lecturas:LIO.lecturas.length});
     toast('Liofilización guardada ✅');
     if(typeof viewProduccion==='function' && USER.rol!=='operario') viewProduccion();
     return true;
