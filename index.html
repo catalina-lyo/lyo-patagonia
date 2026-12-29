@@ -939,7 +939,7 @@ async function formAgregarBandeja(b){
     el('div',{class:'hint'}, `Batch ${b.codigo} · total cargado: ${fmtKg3(total)} kg · tus kilos hasta ahora: ${fmtKg3(mios)} kg`),
     row2(lab('Kilos que cortaste (esta tanda)',kg), lab('Nº de bandejas (opcional)',trays)),
     el('div',{class:'hint'},'Puedes agregar varias veces durante el día. Cada registro queda con tu nombre.'));
-  openCustomModal('Agregar mis kilos', body, async ()=>{
+  openCustomModal('Agregar kilos', body, async ()=>{
     const v=Number(kg.value);
     if(!v||v<=0){toast('Ingresa los kilos');return false;}
     const nb=trays.value!==''?Number(trays.value):null;
@@ -1113,9 +1113,9 @@ async function fichaBatch(bIn){
   p1.appendChild(el('div',{class:'hint'}, Object.keys(porPers).length+' operario(s)'+(nBand?(' · '+nBand+' bandejas'):'')));
   if(Object.keys(porPers).length){ const ul=el('div',{style:'display:flex;gap:8px;flex-wrap:wrap;margin:8px 0'});
     Object.keys(porPers).forEach(u=>ul.appendChild(el('span',{class:'pill on'}, u+': '+fmtKg3(porPers[u])+' kg'))); p1.appendChild(ul); }
-  else p1.appendChild(el('p',{class:'hint'},'⏳ Todavía nadie ha cargado kilos. Cada operario toca "Agregar mis kilos".'));
+  else p1.appendChild(el('p',{class:'hint'},'⏳ Todavía nadie ha cargado kilos. Cada operario toca "Agregar kilos".'));
   const acc1=el('div',{class:'rowbtns',style:'margin:6px 0 0'});
-  if(esProc && canOperate()) acc1.appendChild(el('button',{class:'btn accent sm',onclick:()=>formAgregarBandeja(b)},'+ Agregar mis kilos'));
+  if(esProc && canOperate()) acc1.appendChild(el('button',{class:'btn accent sm',onclick:()=>formAgregarBandeja(b)},'+ Agregar kilos'));
   if(bd.length) acc1.appendChild(el('button',{class:'btn sec sm',onclick:()=>verBatchBandejas(b)}, puedeProc?'Ver / editar bandejas':'Ver bandejas'));
   p1.appendChild(acc1);
   v.appendChild(p1);
@@ -1227,7 +1227,7 @@ async function renderBatchesEnProceso(host, conAcciones){
       if(conAcciones||canOperate()){
         const acc=el('div',{class:'rowbtns',style:'margin:0'});
         acc.appendChild(el('button',{class:'btn accent sm',onclick:()=>fichaBatch(b)},'📋 Abrir ficha del batch'));
-        acc.appendChild(el('button',{class:'btn sec sm',onclick:()=>formAgregarBandeja(b)},'+ Agregar mis kilos'));
+        acc.appendChild(el('button',{class:'btn sec sm',onclick:()=>formAgregarBandeja(b)},'+ Agregar kilos'));
         card.appendChild(acc);
       }
       pnl.appendChild(card);
