@@ -777,7 +777,7 @@ async function viewProduccion(){
   const bar=el('div',{class:'rowbtns'});
   bar.appendChild(el('div',{class:'spacer'}));
   if(canCalidad()) bar.appendChild(el('button',{class:'btn sec sm',onclick:()=>formBatchCompleto()},'+ Batch completo (histórico)'));
-  if(canOperate()) bar.appendChild(el('button',{class:'btn accent sm',onclick:()=>formAbrirBatch()},'+ Abrir batch'));
+  if(canOperate()) bar.appendChild(el('button',{class:'btn accent sm',onclick:()=>fichaBatchNueva()},'+ Abrir batch'));
   p.appendChild(bar);
   v.appendChild(p);
 
@@ -1073,7 +1073,7 @@ async function viewProduccionOperario(){
   p.appendChild(el('h2',{},'Producción del día'));
   p.appendChild(el('p',{class:'hint'},'Abre el batch cuando empiecen a cortar. Cada persona anota sus propios kilos. Al día siguiente, cuando salga de la lío, UNA persona registra el cierre (peso, merma, cajas) y ahí queda bloqueado.'));
   const bar=el('div',{class:'rowbtns'}); bar.appendChild(el('div',{class:'spacer'}));
-  bar.appendChild(el('button',{class:'btn accent sm',onclick:()=>formAbrirBatch()},'+ Abrir batch del día'));
+  bar.appendChild(el('button',{class:'btn accent sm',onclick:()=>fichaBatchNueva()},'+ Abrir batch del día'));
   p.appendChild(bar);
   v.appendChild(p);
   const cont=el('div'); v.appendChild(cont);
@@ -1150,6 +1150,54 @@ async function fichaBatch(bIn){
   }
   v.appendChild(p3);
 }
+/* Abrir batch EN LA MISMA PANTALLA (sin modal que salte a otra vista) */
+async function fichaBatchNueva(){
+  FICHA_ACTUAL=null;
+  const prods=await loadProductos();
+  const v=$('#view'); v.innerHTML='';
+  const pnl=el('div',{class:'panel'});
+  const hb=el('div',{class:'rowbtns',style:'margin:0 0 6px'});
+  hb.appendChild(el('button',{class:'btn sec sm',onclick:()=>volverDeProduccion()},'← Volver'));
+  pnl.appendChild(hb);
+  pnl.appendChild(el('h2',{style:'margin:4px 0'},'Abrir batch de producción'));
+  pnl.appendChild(el('p',{class:'hint'},'Elige el producto y el lote. Al crear, en esta misma pantalla cargas los kilos, los parámetros y el cierre.'));
+  const prodSel=el('select',{class:'field'}); prodSel.innerHTML='<option value="">Elige…</option>'+prods.map(p=>`<option value="${p.id}" data-cod="${esc(p.codigo)}" data-mp="${p.materia_prima_id||''}">${esc(p.codigo)} · ${esc(p.nombre)} (${p.especie})</option>`).join('');
+  const fecha=el('input',{class:'field',type:'date',value:hoyISO()});
+  const fingreso=el('input',{class:'field',type:'date',value:hoyISO()});
+  const operario=el('input',{class:'field',value:USER.nombre});
+  const loteSel=el('select',{class:'field'}); loteSel.innerHTML='<option value="">Elige un producto primero…</option>';
+  const loteInfo=el('div',{class:'hint',style:'margin:4px 0 0'});
+  prodSel.addEventListener('change',async()=>{
+    const opt=prodSel.selectedOptions[0]; const mpId=opt?opt.getAttribute('data-mp'):'';
+    loteSel.innerHTML='<option>Cargando…</option>';
+    if(!mpId){loteSel.innerHTML='<option value="">(el producto no tiene MP asignada)</option>';loteInfo.textContent='';return;}
+    const {data}=await dbList('lotes_mp',{filtros:{materia_prima_id:mpId,activo:true,aceptado:true,cantidad_restante:{op:'gt',val:0.0001}},ordenCol:'vencimiento',ordenDir:'asc',nullsLast:true});
+    if(!data||!data.length){loteSel.innerHTML='<option value="">Sin stock para esta MP</option>';loteInfo.textContent='No hay lotes disponibles. Registra una recepción primero.';return;}
+    loteSel.innerHTML=data.map((l,i)=>`<option value="${l.id}" data-disp="${l.cantidad_restante}">${esc(l.lote_proveedor||'(sin lote)')} · ${fmtKg(l.cantidad_restante)} kg · vence ${l.vencimiento||'s/f'}${i===0?'  ◀ FEFO':''}</option>`).join('');
+    const o=loteSel.selectedOptions[0]; loteInfo.textContent=o?`Disponible: ${fmtKg(o.getAttribute('data-disp'))} kg`:'';
+  });
+  loteSel.addEventListener('change',()=>{const o=loteSel.selectedOptions[0];loteInfo.textContent=o&&o.getAttribute('data-disp')?`Disponible: ${fmtKg(o.getAttribute('data-disp'))} kg`:'';});
+  pnl.appendChild(lab('Producto',prodSel));
+  pnl.appendChild(row2(lab('Fecha de corte',fecha), lab('Fecha de ingreso a la lío',fingreso)));
+  pnl.appendChild(lab('Operario responsable (quien abre)',operario));
+  pnl.appendChild(lab('Lote de MP a usar (FEFO)',loteSel)); pnl.appendChild(loteInfo);
+  const crear=el('button',{class:'btn accent',style:'margin-top:12px',onclick:async()=>{
+    const opt=prodSel.selectedOptions[0];
+    if(!opt||!prodSel.value){toast('Elige el producto');return;}
+    if(!loteSel.value){toast('Elige el lote de MP');return;}
+    crear.disabled=true; crear.textContent='Creando…';
+    const codigo=`${opt.getAttribute('data-cod')}-${ddmmaaFrom(fecha.value)}`;
+    const payload={codigo,fecha:fecha.value,producto_id:prodSel.value,operario:operario.value.trim()||USER.nombre,peso_total:0,estado:'en_proceso',fecha_ingreso:fingreso.value||null};
+    let bRes=await dbInsert('batches',payload);
+    if(bRes.error && /fecha_ingreso|column|columna/i.test(bRes.error.message||'')){ delete payload.fecha_ingreso; bRes=await dbInsert('batches',payload); }
+    if(bRes.error){ toast('Error: '+bRes.error.message); crear.disabled=false; crear.textContent='Crear batch y empezar'; return; }
+    await dbInsert('batch_lotes_mp',{batch_id:bRes.data.id,lote_mp_id:loteSel.value,kg:0});
+    await bitacora('abrir_batch','batches',codigo,null);
+    toast('Batch '+codigo+' creado ✓'); fichaBatch({id:bRes.data.id});
+  }},'Crear batch y empezar');
+  pnl.appendChild(crear);
+  v.appendChild(pnl);
+}
 // Tarjetas de batches EN PROCESO (reutilizable en Inicio y en la vista del operario)
 async function renderBatchesEnProceso(host, conAcciones){
   const prodM=await mapById('productos');
@@ -1157,7 +1205,7 @@ async function renderBatchesEnProceso(host, conAcciones){
   const pnl=el('div',{class:'panel'});
   pnl.appendChild(el('h2',{style:'margin-top:0'},'Batches en proceso ahora'));
   if(conAcciones){
-    pnl.appendChild(el('button',{class:'btn accent',style:'margin-bottom:10px',onclick:()=>formAbrirBatch()},'+ Abrir batch del día'));
+    pnl.appendChild(el('button',{class:'btn accent',style:'margin-bottom:10px',onclick:()=>fichaBatchNueva()},'+ Abrir batch del día'));
   }
   if(!bb||!bb.length){
     pnl.appendChild(el('p',{class:'hint'}, conAcciones?'No hay batches en proceso todavía. Abre uno con el botón de arriba para empezar a cargarlo.':'No hay batches en proceso en este momento.'));
