@@ -1186,11 +1186,24 @@ async function fichaBatchNueva(){
     if(!opt||!prodSel.value){toast('Elige el producto');return;}
     if(!loteSel.value){toast('Elige el lote de MP');return;}
     crear.disabled=true; crear.textContent='Creando…';
-    const codigo=`${opt.getAttribute('data-cod')}-${ddmmaaFrom(fecha.value)}`;
+    const restore=()=>{ crear.disabled=false; crear.textContent='Crear batch y empezar'; };
+    const cod=opt.getAttribute('data-cod');
+    const dia=ddmmaaFrom(fingreso.value||fecha.value); // el código va por la fecha de ingreso a la lío
+    let codigo=cod+'-'+dia;
+    // ¿ya existe ese código? (evita el error de código duplicado)
+    const {data:existe}=await dbList('batches',{filtros:{codigo}});
+    const ya=(existe||[])[0];
+    if(ya){
+      if(ya.estado==='en_proceso'){ toast('Ya hay un batch '+codigo+' en proceso. Te llevo a su ficha.'); fichaBatch({id:ya.id}); return; }
+      // ya hay uno cerrado ese día → segundo batch del mismo producto/día, con sufijo
+      let i=2; while(((await dbList('batches',{filtros:{codigo:cod+'-'+dia+'-'+i}})).data||[]).length){ i++; }
+      codigo=cod+'-'+dia+'-'+i;
+    }
     const payload={codigo,fecha:fecha.value,producto_id:prodSel.value,operario:operario.value.trim()||USER.nombre,peso_total:0,estado:'en_proceso',fecha_ingreso:fingreso.value||null};
     let bRes=await dbInsert('batches',payload);
     if(bRes.error && /fecha_ingreso|column|columna/i.test(bRes.error.message||'')){ delete payload.fecha_ingreso; bRes=await dbInsert('batches',payload); }
-    if(bRes.error){ toast('Error: '+bRes.error.message); crear.disabled=false; crear.textContent='Crear batch y empezar'; return; }
+    if(bRes.error && /duplicate|unique|codigo_key/i.test(bRes.error.message||'')){ toast('Ya existe un batch con el código '+codigo+'. Revisa la fecha de ingreso.'); restore(); return; }
+    if(bRes.error){ toast('Error: '+bRes.error.message); restore(); return; }
     await dbInsert('batch_lotes_mp',{batch_id:bRes.data.id,lote_mp_id:loteSel.value,kg:0});
     await bitacora('abrir_batch','batches',codigo,null);
     toast('Batch '+codigo+' creado ✓'); fichaBatch({id:bRes.data.id});
