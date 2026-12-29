@@ -1080,8 +1080,11 @@ async function renderBatchesEnProceso(host, conAcciones){
   const {data:bb}=await dbList('batches',{filtros:{estado:'en_proceso'},ordenCol:'fecha',ordenDir:'desc',limite:50});
   const pnl=el('div',{class:'panel'});
   pnl.appendChild(el('h2',{style:'margin-top:0'},'Batches en proceso ahora'));
+  if(conAcciones){
+    pnl.appendChild(el('button',{class:'btn accent',style:'margin-bottom:10px',onclick:()=>formAbrirBatch()},'+ Abrir batch del día'));
+  }
   if(!bb||!bb.length){
-    pnl.appendChild(el('p',{class:'hint'}, conAcciones?'No hay batches en proceso. Toca "+ Abrir batch del día" para empezar.':'No hay batches en proceso en este momento.'));
+    pnl.appendChild(el('p',{class:'hint'}, conAcciones?'No hay batches en proceso todavía. Abre uno con el botón de arriba para empezar a cargarlo.':'No hay batches en proceso en este momento.'));
     host.appendChild(pnl);
   } else {
     const {data:allBd}=await dbList('bandejas',{limite:5000});
