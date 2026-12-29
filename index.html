@@ -925,7 +925,7 @@ async function formAbrirBatch(){
     if(bRes.error){toast('Error: '+bRes.error.message);return false;}
     await dbInsert('batch_lotes_mp',{batch_id:bRes.data.id,lote_mp_id:loteSel.value,kg:0});
     await bitacora('abrir_batch','batches',codigo,null);
-    toast('Batch '+codigo+' abierto. Ahora cada persona carga sus kilos.'); viewProduccion(); return true;
+    toast('Batch '+codigo+' abierto. Completa la ficha ✓'); FICHA_ACTUAL=bRes.data.id; fichaBatch({id:bRes.data.id}); return true;
   });
 }
 async function formAgregarBandeja(b){
@@ -934,17 +934,22 @@ async function formAgregarBandeja(b){
   const total=(bd||[]).reduce((s,x)=>s+(Number(x.kg)||0),0);
   const mios=(bd||[]).filter(x=>x.usuario===USER.nombre).reduce((s,x)=>s+(Number(x.kg)||0),0);
   const kg=el('input',{class:'field',type:'number',step:'0.001',placeholder:'kg que cortaste'});
+  const trays=el('input',{class:'field',type:'number',step:'1',placeholder:'opcional'});
   const body=el('div',{},
     el('div',{class:'hint'}, `Batch ${b.codigo} · total cargado: ${fmtKg3(total)} kg · tus kilos hasta ahora: ${fmtKg3(mios)} kg`),
-    lab('Kilos que cortaste (esta tanda)',kg),
+    row2(lab('Kilos que cortaste (esta tanda)',kg), lab('Nº de bandejas (opcional)',trays)),
     el('div',{class:'hint'},'Puedes agregar varias veces durante el día. Cada registro queda con tu nombre.'));
   openCustomModal('Agregar mis kilos', body, async ()=>{
     const v=Number(kg.value);
     if(!v||v<=0){toast('Ingresa los kilos');return false;}
-    const r=await dbInsert('bandejas',{batch_id:b.id,usuario:USER.nombre,n_bandeja:n,kg:v});
+    const nb=trays.value!==''?Number(trays.value):null;
+    const payload={batch_id:b.id,usuario:USER.nombre,n_bandeja:n,kg:v};
+    if(nb!=null) payload.nro_bandejas=nb;
+    let r=await dbInsert('bandejas',payload);
+    if(r.error && /nro_bandejas|column|columna/i.test(r.error.message||'')){ delete payload.nro_bandejas; r=await dbInsert('bandejas',payload); }
     if(r.error){toast('Error: '+r.error.message);return false;}
-    await bitacora('bandeja','bandejas',b.codigo,{n,kg:v});
-    toast('Cargado: '+fmtKg3(v)+' kg a tu nombre ✓'); viewProduccion(); return true;
+    await bitacora('bandeja','bandejas',b.codigo,{n,kg:v,bandejas:nb});
+    toast('Cargado: '+fmtKg3(v)+' kg a tu nombre ✓'); if(FICHA_ACTUAL) fichaBatch({id:FICHA_ACTUAL}); else viewProduccion(); return true;
   });
 }
 async function formCerrarBatch(b){
@@ -1074,6 +1079,77 @@ async function viewProduccionOperario(){
   const cont=el('div'); v.appendChild(cont);
   await renderBatchesEnProceso(cont, true);
 }
+/* ===================== FICHA DEL BATCH (todo en una pantalla) ===================== */
+var FICHA_ACTUAL=null;
+function volverDeProduccion(){ FICHA_ACTUAL=null; if(USER.rol==='operario') viewProduccionOperario(); else viewProduccion(); }
+async function fichaBatch(bIn){
+  const {data:fresh}=await dbList('batches',{filtros:{id:bIn.id}}); const b=(fresh||[])[0];
+  if(!b){ toast('No se encontró el batch'); volverDeProduccion(); return; }
+  FICHA_ACTUAL=b.id;
+  const prod=(await dbList('productos',{filtros:{id:b.producto_id}})).data[0]||{};
+  const {data:bdRaw}=await dbList('bandejas',{filtros:{batch_id:b.id},ordenCol:'n_bandeja'});
+  const bd=bdRaw||[];
+  const total=bd.reduce((s,x)=>s+(Number(x.kg)||0),0);
+  const porPers={}; bd.forEach(x=>{ const u=x.usuario||'—'; porPers[u]=(porPers[u]||0)+(Number(x.kg)||0); });
+  const nBand=bd.reduce((s,x)=>s+(Number(x.nro_bandejas)||0),0);
+  const L=b.liofilizacion||{};
+  const esProc=b.estado==='en_proceso';
+  const puedeProc=canCalidad();
+  const v=$('#view'); v.innerHTML='';
+  // --- Encabezado ---
+  const head=el('div',{class:'panel'});
+  const hb=el('div',{class:'rowbtns',style:'margin:0 0 6px'});
+  hb.appendChild(el('button',{class:'btn sec sm',onclick:()=>volverDeProduccion()},'← Volver'));
+  hb.appendChild(el('div',{class:'spacer'}));
+  hb.appendChild(el('span',{class:'pill '+(esProc?'on':''), style:esProc?'':'background:#eee;color:#555'}, esProc?'En proceso':'Cerrado / liberado'));
+  head.appendChild(hb);
+  head.appendChild(el('h2',{style:'margin:4px 0'}, 'Ficha del batch · '+b.codigo));
+  head.appendChild(el('div',{class:'hint'}, (prod.nombre||'')+(prod.especie?(' ('+prod.especie+')'):'')+' · Corte '+fmtFecha(b.fecha)+(b.fecha_ingreso?(' · Ingreso a la lío '+fmtFecha(b.fecha_ingreso)):'')));
+  v.appendChild(head);
+  // --- 1) Carga a la lío ---
+  const p1=el('div',{class:'panel'});
+  p1.appendChild(el('h3',{style:'margin-top:0'},'1 · Carga a la lío (bandejas)'));
+  p1.appendChild(el('div',{style:'font-weight:800;color:var(--brand-d);font-size:18px'}, fmtKg3(total)+' kg cargados'));
+  p1.appendChild(el('div',{class:'hint'}, Object.keys(porPers).length+' operario(s)'+(nBand?(' · '+nBand+' bandejas'):'')));
+  if(Object.keys(porPers).length){ const ul=el('div',{style:'display:flex;gap:8px;flex-wrap:wrap;margin:8px 0'});
+    Object.keys(porPers).forEach(u=>ul.appendChild(el('span',{class:'pill on'}, u+': '+fmtKg3(porPers[u])+' kg'))); p1.appendChild(ul); }
+  else p1.appendChild(el('p',{class:'hint'},'⏳ Todavía nadie ha cargado kilos. Cada operario toca "Agregar mis kilos".'));
+  const acc1=el('div',{class:'rowbtns',style:'margin:6px 0 0'});
+  if(esProc && canOperate()) acc1.appendChild(el('button',{class:'btn accent sm',onclick:()=>formAgregarBandeja(b)},'+ Agregar mis kilos'));
+  if(bd.length) acc1.appendChild(el('button',{class:'btn sec sm',onclick:()=>verBatchBandejas(b)}, puedeProc?'Ver / editar bandejas':'Ver bandejas'));
+  p1.appendChild(acc1);
+  v.appendChild(p1);
+  // --- 2) Parámetros y monitoreo ---
+  const p2=el('div',{class:'panel'});
+  p2.appendChild(el('h3',{style:'margin-top:0'},'2 · Parámetros y monitoreo de la lío'));
+  if(puedeProc){
+    const par=L.parametros, rec=L.receta, nlec=(Array.isArray(L.lecturas)?L.lecturas.length:0);
+    const sum=el('div',{class:'hint',style:'line-height:1.7'});
+    let html='';
+    html+= par? ('✅ Parámetros'+(par.receta_numero!=null?(' (receta '+par.receta_numero+')'):'')+(par.nombre?(' · '+esc(par.nombre)):'')) : '⏳ Faltan parámetros';
+    html+='<br>'+(rec? ('✅ Receta'+(rec.receta_numero!=null?(' '+rec.receta_numero):'')+' · '+((rec.pasos||[]).length)+' pasos') : '⏳ Falta la receta (modo de etapa)');
+    html+='<br>'+((L.ingreso||L.salida)? ('🕒 '+(L.horas_total!=null?(L.horas_total+' h de secado'):'tiempos parciales')) : '⏳ Faltan tiempos (entra / sale de la lío)');
+    html+='<br>'+(nlec? ('📈 '+nlec+' lectura(s) de monitoreo') : '⏳ Sin lecturas de monitoreo');
+    sum.innerHTML=html; p2.appendChild(sum);
+    p2.appendChild(el('button',{class:'btn accent sm',style:'margin-top:8px',onclick:()=>formLiofilizacion(b)},'📷 Completar / editar (fotos y datos)'));
+  } else {
+    p2.appendChild(el('p',{class:'hint'},'Esta sección la completan la jefa (admin) o calidad.'));
+  }
+  v.appendChild(p2);
+  // --- 3) Cierre ---
+  const p3=el('div',{class:'panel'});
+  p3.appendChild(el('h3',{style:'margin-top:0'},'3 · Cierre (salida de la lío)'));
+  if(!esProc){
+    const rend=(b.rendimiento!=null)?(Number(b.rendimiento).toFixed(1)+'%'):'—';
+    const info=el('div',{class:'hint',style:'line-height:1.8'});
+    info.innerHTML='✅ Cerrado.<br>Peso seco: <b>'+(b.peso_seco!=null?fmtKg3(b.peso_seco)+' kg':'—')+'</b> · Rendimiento: <b>'+rend+'</b><br>Humedad: <b>'+(b.humedad!=null?b.humedad+'%':'—')+'</b> · Merma: <b>'+(b.merma!=null?fmtKg3(b.merma)+' kg':'—')+'</b>'+((b.saco_lio||b.peso_por)?('<br>Sacó: '+esc(b.saco_lio||'—')+' · Pesó: '+esc(b.peso_por||'—')):'');
+    p3.appendChild(info);
+  } else {
+    p3.appendChild(el('p',{class:'hint'},'Cuando salga de la lío, UNA persona registra el cierre (peso seco, humedad, cajas). Ahí queda bloqueado.'));
+    if(canOperate()) p3.appendChild(el('button',{class:'btn accent sm',onclick:()=>formCerrarBatchOperario(b)},'Registrar salida (cierre)'));
+  }
+  v.appendChild(p3);
+}
 // Tarjetas de batches EN PROCESO (reutilizable en Inicio y en la vista del operario)
 async function renderBatchesEnProceso(host, conAcciones){
   const prodM=await mapById('productos');
@@ -1102,9 +1178,8 @@ async function renderBatchesEnProceso(host, conAcciones){
         Object.keys(porPers).forEach(u=>ul.appendChild(el('span',{class:'pill on'}, u+': '+fmtKg3(porPers[u])+' kg'))); card.appendChild(ul); }
       if(conAcciones||canOperate()){
         const acc=el('div',{class:'rowbtns',style:'margin:0'});
-        acc.appendChild(el('button',{class:'btn accent sm',onclick:()=>formAgregarBandeja(b)},'+ Agregar mis kilos'));
-        acc.appendChild(el('button',{class:'btn sec sm',onclick:()=>formLiofilizacion(b)},'❄ Liofilización'));
-        acc.appendChild(el('button',{class:'btn sec sm',onclick:()=>formCerrarBatchOperario(b)},'Registrar salida (cierre)'));
+        acc.appendChild(el('button',{class:'btn accent sm',onclick:()=>fichaBatch(b)},'📋 Abrir ficha del batch'));
+        acc.appendChild(el('button',{class:'btn sec sm',onclick:()=>formAgregarBandeja(b)},'+ Agregar mis kilos'));
         card.appendChild(acc);
       }
       pnl.appendChild(card);
@@ -1168,7 +1243,7 @@ async function formCerrarBatchOperario(batch){
     if(!sc||sc<=0){ toast('Ingresa los kg que salieron'); return false; }
     // Bloqueo: re-verificar que el batch siga EN PROCESO (que no lo haya cerrado otra persona)
     const {data:fresh}=await dbList('batches',{filtros:{id:batch.id}}); const cur=(fresh||[])[0];
-    if(cur && cur.estado!=='en_proceso'){ toast('Este batch ya fue cerrado'+(cur.peso_por?(' por '+cur.peso_por):'')+'. No se puede registrar de nuevo.'); viewProduccion(); return true; }
+    if(cur && cur.estado!=='en_proceso'){ toast('Este batch ya fue cerrado'+(cur.peso_por?(' por '+cur.peso_por):'')+'. No se puede registrar de nuevo.'); if(FICHA_ACTUAL) fichaBatch({id:FICHA_ACTUAL}); else viewProduccion(); return true; }
     const m=Number(merma.value)||0, hum=humedad.value?Number(humedad.value):null;
     const consumo=total+m, rend= total>0?(sc/total*100):null;
     if(loteMp && consumo>disp+0.0001){ toast(`El consumo (${consumo.toFixed(2)} kg) supera el stock del lote (${fmtKg(disp)} kg). Avisa a jefatura.`); return false; }
@@ -1194,7 +1269,7 @@ async function formCerrarBatchOperario(batch){
     await dbInsert('lotes_pt',ptData);
     await bitacora('cerrar_batch_op','batches',batch.codigo,{total,consumo,seco:sc,bolsas:ptData.bolsas,saco:saco.value,peso:peso.value});
     toast('Cierre registrado: '+ptData.bolsas+' bolsas'+(cajNum!=null&&cajNum>0?' · cajas confirmadas ✓':'. Falta confirmar cajas.'));
-    viewProduccion();
+    if(FICHA_ACTUAL) fichaBatch({id:FICHA_ACTUAL}); else viewProduccion();
     return true;
   });
 }
@@ -1378,7 +1453,7 @@ async function formLiofilizacion(b){
     b.liofilizacion=data;
     await bitacora('liofilizacion','batches',b.codigo,{lecturas:LIO.lecturas.length});
     toast('Liofilización guardada ✅');
-    if(typeof viewProduccion==='function' && USER.rol!=='operario') viewProduccion();
+    if(FICHA_ACTUAL) fichaBatch({id:FICHA_ACTUAL}); else if(USER.rol!=='operario') viewProduccion();
     return true;
   });
 }
