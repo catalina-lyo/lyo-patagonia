@@ -985,7 +985,10 @@ async function formCerrarBatch(b){
   openCustomModal('Cerrar batch', body, async ()=>{
     const m=Number(merma.value)||0, sc=seco.value?Number(seco.value):null, hum=humedad.value?Number(humedad.value):null;
     const consumo=total+m, rend= total>0 && sc!=null?(sc/total*100):null;
-    if(loteMp && consumo>disp+0.0001){ toast(`El consumo (${consumo.toFixed(2)} kg) supera el stock del lote (${fmtKg(disp)} kg).`); return false; }
+    if(loteMp && consumo>disp+0.0001){
+      if(canCalidad()){ if(!confirm('El consumo ('+consumo.toFixed(2)+' kg) supera el stock del lote ('+fmtKg(disp)+' kg).\n¿Cerrar igual? El stock del lote quedará en 0.')){ return false; } }
+      else { toast(`El consumo (${consumo.toFixed(2)} kg) supera el stock del lote (${fmtKg(disp)} kg). Avisa a jefatura.`); return false; }
+    }
     const uCaja=Number(prod.u_por_caja)||24;
     const vmeses= mercado.value==='export'?(Number(prod.vida_util_export_m)||18):(Number(prod.vida_util_chile_m)||12);
     const venc=addMonthsISO(b.fecha,vmeses);
@@ -1047,7 +1050,7 @@ async function formBatchCompleto(){
     const m=Number(merma.value)||0, sc=seco.value?Number(seco.value):null, hum=humedad.value?Number(humedad.value):null;
     const consumo=total+m, rend= total>0 && sc!=null?(sc/total*100):null;
     const disp=Number(loteSel.selectedOptions[0].getAttribute('data-disp'))||0;
-    if(consumo>disp+0.0001){toast(`El consumo (${consumo.toFixed(2)} kg) supera el stock del lote (${fmtKg(disp)} kg).`);return false;}
+    if(consumo>disp+0.0001){ if(!confirm('El consumo ('+consumo.toFixed(2)+' kg) supera el stock del lote ('+fmtKg(disp)+' kg).\n¿Registrar igual? El stock del lote quedará en 0.')){ return false; } }
     const codigo=`${opt.getAttribute('data-cod')}-${ddmmaaFrom(fecha.value)}`;
     const uCaja=Number(opt.getAttribute('data-caja'))||24;
     const vmeses= mercado.value==='export'?Number(opt.getAttribute('data-vex'))||18:Number(opt.getAttribute('data-vch'))||12;
@@ -1307,7 +1310,10 @@ async function formCerrarBatchOperario(batch){
     if(cur && cur.estado!=='en_proceso'){ toast('Este batch ya fue cerrado'+(cur.peso_por?(' por '+cur.peso_por):'')+'. No se puede registrar de nuevo.'); if(FICHA_ACTUAL) fichaBatch({id:FICHA_ACTUAL}); else viewProduccion(); return true; }
     const m=Number(merma.value)||0, hum=humedad.value?Number(humedad.value):null;
     const consumo=total+m, rend= total>0?(sc/total*100):null;
-    if(loteMp && consumo>disp+0.0001){ toast(`El consumo (${consumo.toFixed(2)} kg) supera el stock del lote (${fmtKg(disp)} kg). Avisa a jefatura.`); return false; }
+    if(loteMp && consumo>disp+0.0001){
+      if(canCalidad()){ if(!confirm('El consumo ('+consumo.toFixed(2)+' kg) supera el stock del lote ('+fmtKg(disp)+' kg).\n¿Cerrar igual? El stock del lote quedará en 0 y '+(consumo-disp).toFixed(2)+' kg quedan como ajuste de jefatura.')){ return false; } }
+      else { toast(`El consumo (${consumo.toFixed(2)} kg) supera el stock del lote (${fmtKg(disp)} kg). Avisa a jefatura.`); return false; }
+    }
     const vmeses= mercado.value==='export'?(Number(prod.vida_util_export_m)||18):(Number(prod.vida_util_chile_m)||12);
     const venc=addMonthsISO(batch.fecha,vmeses);
     const nBolsas=Math.floor(sc*1000/gramaje), cajasTeo=uCaja?Math.floor(nBolsas/uCaja):0;
